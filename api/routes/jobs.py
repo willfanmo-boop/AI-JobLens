@@ -35,12 +35,19 @@ async def fetch_jobs(request: JobFetchRequest):
 async def list_jobs_endpoint(
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    search: str | None = Query(default=None),
+    is_remote: bool | None = Query(default=None),
+    job_type: str | None = Query(default=None),
+    job_level: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    """List jobs stored in MySQL with pagination."""
-    total = await count_jobs(db)
-    jobs = await list_jobs(db, limit=limit, offset=offset)
+    """List jobs stored in MySQL with pagination and optional filters."""
+    filters = dict(search=search, is_remote=is_remote, job_type=job_type, job_level=job_level)
+    total = await count_jobs(db, **filters)
+    jobs = await list_jobs(db, limit=limit, offset=offset, **filters)
     return JobListResponse(
         total=total,
         jobs=[JobRecord.model_validate(j) for j in jobs],
     )
+
+

@@ -1,10 +1,9 @@
 import logging
 from contextlib import asynccontextmanager
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-
+from starlette.responses import RedirectResponse
 from db.models import Base
 from db.session import engine
 from api.routes.chat import router as chat_router
@@ -41,6 +40,9 @@ app.add_middleware(
 app.include_router(chat_router)
 app.include_router(jobs_router)
 
+@app.get("/")
+async def root():
+    return RedirectResponse(url="/app/chat.html")
 
 @app.get("/health")
 async def health():

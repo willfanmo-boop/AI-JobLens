@@ -25,6 +25,7 @@ venv.bak/
 data/
 docs/
 vector_db/
+.claude/
 
 
 # IDEs and Editors

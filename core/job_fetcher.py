@@ -13,11 +13,11 @@ async def fetch_and_store_jobs(
     search_term: str = "software engineer",
     location: str = "Toronto,Canada",
     site_names: Optional[list[str]] = None,
-    results_wanted: int = 50,
+    results_wanted: int = 200,
     reindex: bool = True,
 ) -> int:
     if site_names is None:
-        site_names = ["linkedin", "indeed"]
+        site_names = ["linkedin"]
 
     logger.info(f"Fetching jobs: term='{search_term}', location='{location}', sites={site_names}")
 
@@ -27,7 +27,7 @@ async def fetch_and_store_jobs(
         search_term=search_term,
         location=location,
         results_wanted=results_wanted,
-        hours_old=72,
+        hours_old=720,
         country_indeed="Canada",
         linkedin_fetch_description=True,
     )
@@ -46,6 +46,6 @@ async def fetch_and_store_jobs(
 
     if reindex and inserted > 0:
         logger.info("Triggering Chroma re-indexing...")
-        await asyncio.to_thread(index_jobs)
+        await index_jobs()
 
     return inserted

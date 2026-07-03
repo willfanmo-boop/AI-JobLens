@@ -23,16 +23,46 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> int:
     return result.rowcount
 
 
-async def list_jobs(db: AsyncSession, limit: int = 100, offset: int = 0) -> list[Job]:
-    stmt = select(Job).order_by(Job.date_posted.desc()).offset(offset).limit(limit)
+async def list_jobs(
+    db: AsyncSession,
+    limit: int = 100,
+    offset: int = 0,
+    search: str | None = None,
+    is_remote: bool | None = None,
+    job_type: str | None = None,
+    job_level: str | None = None,
+) -> list[Job]:
+    stmt = select(Job)
+    stmt = _apply_filters(stmt, search, is_remote, job_type, job_level)
+    stmt = stmt.order_by(Job.date_posted.desc()).offset(offset).limit(limit)
     result = await db.execute(stmt)
     return list(result.scalars().all())
 
 
-async def count_jobs(db: AsyncSession) -> int:
+async def count_jobs(
+    db: AsyncSession,
+    search: str | None = None,
+    is_remote: bool | None = None,
+    job_type: str | None = None,
+    job_level: str | None = None,
+) -> int:
     stmt = select(func.count()).select_from(Job)
+    stmt = _apply_filters(stmt, search, is_remote, job_type, job_level)
     result = await db.execute(stmt)
     return result.scalar()
+
+
+def _apply_filters(stmt, search, is_remote, job_type, job_level):
+    if search:
+        pattern = f"%{search}%"
+        stmt = stmt.where(Job.title.ilike(pattern) | Job.company.ilike(pattern))
+    if is_remote is not None:
+        stmt = stmt.where(Job.is_remote == is_remote)
+    if job_type:
+        stmt = stmt.where(Job.job_type == job_type)
+    if job_level:
+        stmt = stmt.where(Job.job_level == job_level)
+    return stmt
 
 
 async def jobs_to_dataframe() -> pd.DataFrame:
@@ -42,6 +72,30 @@ async def jobs_to_dataframe() -> pd.DataFrame:
     return pd.DataFrame(
         [{col.name: getattr(j, col.name) for col in Job.__table__.columns} for j in jobs]
     )
+
+
+_LEVEL_MAP = {
+    "internship":       "entry",
+    "entry level":      "entry",
+    "entry-level":      "entry",
+    "associate":        "mid",
+    "mid level":        "mid",
+    "mid-level":        "mid",
+    "mid-senior level": "senior",
+    "senior level":     "senior",
+    "senior-level":     "senior",
+    "senior":           "senior",
+    "director":         "senior",
+    "executive":        "senior",
+    "staff":            "senior",
+    "principal":        "senior",
+}
+
+def _normalize_level(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    normalized = _LEVEL_MAP.get(raw.strip().lower())
+    return normalized  # None if unrecognized (e.g. "not applicable")
 
 
 def _to_row(j: dict) -> dict:
@@ -59,7 +113,7 @@ def _to_row(j: dict) -> dict:
         "location":    str(j.get("location", "")) if j.get("location") else None,
         "is_remote":   bool(j.get("is_remote", False)),
         "job_type":    str(j.get("job_type", "")) if j.get("job_type") else None,
-        "job_level":   str(j.get("job_level", "")) if j.get("job_level") else None,
+        "job_level":   _normalize_level(j.get("job_level")),
         "date_posted": j.get("date_posted"),
         "min_amount":  _float(j.get("min_amount")),
         "max_amount":  _float(j.get("max_amount")),

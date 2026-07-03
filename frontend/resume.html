@@ -40,12 +40,16 @@
 </template>
 <div style="display:flex;height:100vh;width:100%;background:#fff;overflow:hidden;">
 
-  <aside style="width:252px;flex:none;height:100%;display:flex;flex-direction:column;background:#fafafa;border-right:1px solid #ededf1;">
+  <aside style="{{ asideStyle }}">
+   <div style="width:252px;flex:none;height:100%;display:flex;flex-direction:column;background:#fafafa;">
     <div style="padding:18px 16px 14px;display:flex;align-items:center;gap:10px;">
       <div style="width:28px;height:28px;border-radius:8px;background:var(--ac,#4b54d4);display:flex;align-items:center;justify-content:center;flex:none;">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 2.5l4.5 2.6v5.8L8 13.5 3.5 10.9V5.1L8 2.5z" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/><circle cx="8" cy="8" r="1.7" fill="#fff"/></svg>
       </div>
-      <span style="font-size:15.5px;font-weight:600;letter-spacing:-.01em;">{{ brandName }}</span>
+      <span style="font-size:15.5px;font-weight:600;letter-spacing:-.01em;flex:1;">{{ brandName }}</span>
+      <button onClick="{{ onToggleSidebar }}" title="Collapse sidebar" style="flex:none;width:28px;height:28px;border:none;background:transparent;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#9a9aa2;cursor:pointer;" style-hover="background:#eeeef2;color:#46464e">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8l4.5 4.5"/><path d="M2.8 3.3v9.4"/></svg>
+      </button>
     </div>
 
     <div style="padding:6px 12px 4px;">
@@ -88,11 +92,21 @@
         <div style="font-size:11.5px;color:#a0a0a8;">Single-user · Phase 1</div>
       </div>
     </div>
+   </div>
   </aside>
 
   <main style="flex:1;min-width:0;height:100%;display:flex;flex-direction:column;position:relative;">
-    <div data-screen-label="Resume" style="height:100%;overflow-y:auto;">
-      <div style="max-width:620px;margin:0 auto;padding:52px 28px 48px;">
+    <div data-screen-label="Resume" style="display:flex;flex-direction:column;height:100%;">
+      <header style="flex:none;padding:16px 28px;border-bottom:1px solid #f0f0f3;display:flex;align-items:center;gap:14px;">
+        <sc-if value="{{ sidebarCollapsed }}" hint-placeholder-val="{{ false }}">
+          <button onClick="{{ onToggleSidebar }}" title="Open sidebar" style="flex:none;width:32px;height:32px;border:1px solid #e6e6ec;background:#fff;border-radius:9px;display:flex;align-items:center;justify-content:center;color:#5c5c66;cursor:pointer;" style-hover="background:#f4f4f7">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+          </button>
+        </sc-if>
+        <span style="font-size:15px;font-weight:600;letter-spacing:-.01em;">Resume</span>
+      </header>
+      <div style="flex:1;min-height:0;overflow-y:auto;">
+      <div style="max-width:620px;margin:0 auto;padding:32px 28px 48px;">
         <div style="margin-bottom:28px;">
           <h1 style="font-size:24px;font-weight:600;letter-spacing:-.02em;margin:0 0 8px;">Upload your resume</h1>
           <p style="font-size:14.5px;color:#76767e;line-height:1.55;margin:0;">Once uploaded, the AI reads and indexes your resume so it can give personalized job recommendations and advice in chat. Supports <strong style="color:#3a3a42;font-weight:600;">.md</strong> and <strong style="color:#3a3a42;font-weight:600;">.pdf</strong>.</p>
@@ -140,6 +154,7 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
 
     <sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
@@ -155,18 +170,33 @@
 }">
 class Component extends DCLogic {
   state = {
-    sessions: [], uploading: false, uploadPct: 0, uploadName: '', dragOver: false, resume: null, toast: null,
+    sessions: [], uploading: false, uploadPct: 0, uploadName: '', dragOver: false, resume: null, toast: null, sidebarCollapsed: false,
   };
   fileRef = React.createRef();
 
   // ⚠ BACKEND: base URL of your API. Set via the "apiBase" data-prop above.
   get API() { return (this.props.apiBase || '').replace(/\/$/, ''); }
 
-  componentDidMount() {
+  async componentDidMount() {
     this.applyAccent();
+
+    // ── BACKEND HOOK: GET /chat/sessions ─────────────────────────────────────
+    // 后端返回 { sessions: [{session_id, title, updated_at}] } — 与 chat.html / jobs.html 保持一致
     try {
-      const raw = localStorage.getItem('aijp_sessions');
-      if (raw) { const d = JSON.parse(raw); this.setState({ sessions: d.sessions || [] }); }
+      const res = await fetch(this.API + '/chat/sessions');
+      if (res.ok) {
+        const data = await res.json();
+        const sessions = (data.sessions || []).map(s => ({
+          id: s.session_id, sid: s.session_id,
+          title: s.title || 'New chat',
+          updatedAt: s.updated_at,
+        }));
+        this.setState({ sessions });
+      }
+    } catch (e) { /* sidebar stays empty, not a crash */ }
+    // ─────────────────────────────────────────────────────────────────────────
+
+    try {
       // NOTE: resume metadata cached locally for the demo. With a backend you'd
       // fetch the current resume status from the server instead.
       const r = localStorage.getItem('aijp_resume');
@@ -184,11 +214,13 @@ class Component extends DCLogic {
 
   delay(ms) { return new Promise(r => setTimeout(r, ms)); }
   showToast(msg) { clearTimeout(this._t); this.setState({ toast: msg }); this._t = setTimeout(() => this.setState({ toast: null }), 2600); }
+  toggleSidebar() { this.setState(s => ({ sidebarCollapsed: !s.sidebarCollapsed })); }
 
   // Clicking a recent chat in the sidebar hands off to the chat page.
   openSession(id) {
-    try { const raw = localStorage.getItem('aijp_sessions'); const d = raw ? JSON.parse(raw) : { sessions: this.state.sessions }; localStorage.setItem('aijp_sessions', JSON.stringify({ sessions: d.sessions || this.state.sessions, activeId: id })); } catch (e) {}
-    window.location.href = 'chat.html';
+    // ── BACKEND HOOK: session_id 通过 URL 参数传给 chat.html ──────────────────
+    window.location.href = 'chat.html?session_id=' + encodeURIComponent(id);
+    // ─────────────────────────────────────────────────────────────────────────
   }
 
   pickFile() { if (this.fileRef.current) this.fileRef.current.click(); }
@@ -235,8 +267,12 @@ class Component extends DCLogic {
 
   renderVals() {
     const r = this.state.resume;
+    const collapsed = this.state.sidebarCollapsed;
     return {
       brandName: this.props.brandName || 'JobPilot',
+      sidebarCollapsed: collapsed,
+      onToggleSidebar: () => this.toggleSidebar(),
+      asideStyle: { flexGrow: 0, flexShrink: 0, flexBasis: collapsed ? '0px' : '253px', minWidth: 0, maxWidth: collapsed ? '0px' : '253px', width: collapsed ? '0px' : '253px', height: '100%', overflow: 'hidden', borderRight: collapsed ? 'none' : '1px solid #ededf1' },
       hasSessions: this.state.sessions.length > 0,
       sessionList: this.state.sessions.slice().sort((a, b) => b.updatedAt - a.updatedAt).map(s => ({
         title: s.title || 'New chat',

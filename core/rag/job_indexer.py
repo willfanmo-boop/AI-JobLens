@@ -1,12 +1,13 @@
 import os
 import logging
+import asyncio
 import pandas as pd
 from dotenv import load_dotenv
 from langchain_openai import OpenAIEmbeddings
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
-from db.session import engine
+from db.crud import jobs_to_dataframe
 
 load_dotenv()
 
@@ -17,14 +18,18 @@ VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
 COLLECTION_NAME = "job"
 
 
-def index_jobs() -> int:
+async def index_jobs() -> int:
     logger.info("Loading jobs from MySQL for indexing...")
-    df = pd.read_sql("SELECT * FROM jobs", engine)
+    df = await jobs_to_dataframe()
 
     if df.empty:
         logger.warning("No jobs found in MySQL to index")
         return 0
 
+    return await asyncio.to_thread(_embed_and_store, df)
+
+
+def _embed_and_store(df: pd.DataFrame) -> int:
     documents = []
     for _, row in df.iterrows():
         page_content = (
