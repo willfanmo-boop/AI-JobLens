@@ -8,6 +8,7 @@ from db.models import Base
 from db.session import engine
 from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
+from api.routes.resume import router as resume_router
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ app.add_middleware(
 
 app.include_router(chat_router)
 app.include_router(jobs_router)
+app.include_router(resume_router)
 
 @app.get("/")
 async def root():

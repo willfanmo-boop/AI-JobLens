@@ -7,7 +7,7 @@ from langchain_core.messages import SystemMessage
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_chroma import Chroma
 from langchain_experimental.agents.agent_toolkits import create_pandas_dataframe_agent
-from langgraph.prebuilt import create_react_agent
+from langchain.agents import create_agent
 
 from db.crud import jobs_to_dataframe
 
@@ -103,8 +103,8 @@ SYSTEM_PROMPT = SystemMessage(content=(
 
 tools = [resume_retriever, chroma_job_retriever, pandas_job_retriever]
 
-agent = create_react_agent(
+agent = create_agent(
     model=chat_model,
     tools=tools,
-    prompt=SYSTEM_PROMPT,
+    system_prompt=SYSTEM_PROMPT,
 )

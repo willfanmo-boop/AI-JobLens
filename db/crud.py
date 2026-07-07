@@ -153,5 +153,6 @@ async def delete_session(session_id: str, db: AsyncSession) -> bool:
     await db.commit()
     return True
 
+# ── resume  ──────────────────────────────────────────────────────────────────────
 
 

@@ -8,12 +8,16 @@
   BACKEND INTEGRATION  (Resume page)
   ----------------------------------------------------------------------------
   Set the API base URL in the data-props "apiBase" field at the bottom of this
-  file. When apiBase is empty OR a request fails, the page simulates a successful
-  upload locally so it stays usable offline.
+  file.
 
   Endpoints this page calls — search for "BACKEND:" below to find each one:
     • POST {apiBase}/resume/upload   (multipart/form-data, field name "file")
         returns: { chunks: number }   // number of indexed semantic chunks
+        ⚠ 注意:后端目前直接返回裸数字(index_resume 的 int 返回值),
+          前端已做兼容,但建议后端改为返回 { chunks: number }
+    • GET  {apiBase}/resume/status
+        returns: { name, chunks, updated_at }  或 404(未上传)
+        ⚠ TODO(后端未实现):页面加载时用它显示"当前已上传的简历"卡片
   ============================================================================
 -->
 <script src="./support.js"></script>
@@ -109,11 +113,11 @@
       <div style="max-width:620px;margin:0 auto;padding:32px 28px 48px;">
         <div style="margin-bottom:28px;">
           <h1 style="font-size:24px;font-weight:600;letter-spacing:-.02em;margin:0 0 8px;">Upload your resume</h1>
-          <p style="font-size:14.5px;color:#76767e;line-height:1.55;margin:0;">Once uploaded, the AI reads and indexes your resume so it can give personalized job recommendations and advice in chat. Supports <strong style="color:#3a3a42;font-weight:600;">.md</strong> and <strong style="color:#3a3a42;font-weight:600;">.pdf</strong>.</p>
+          <p style="font-size:14.5px;color:#76767e;line-height:1.55;margin:0;">Once uploaded, the AI reads and indexes your resume so it can give personalized job recommendations and advice in chat. Supports <strong style="color:#3a3a42;font-weight:600;">.docx</strong> and <strong style="color:#3a3a42;font-weight:600;">.pdf</strong>.</p>
         </div>
 
         <div onClick="{{ onPickFile }}" onDragOver="{{ onDragOver }}" onDragLeave="{{ onDragLeave }}" onDrop="{{ onDrop }}" style="{{ dropzoneStyle }}">
-          <input ref="{{ fileRef }}" type="file" accept=".md,.pdf,.markdown" onChange="{{ onFileChange }}" style="display:none;"/>
+          <input ref="{{ fileRef }}" type="file" accept=".docx,.pdf" onChange="{{ onFileChange }}" style="display:none;"/>
           <div style="width:46px;height:46px;border-radius:13px;background:var(--act,#eef0fc);display:flex;align-items:center;justify-content:center;margin-bottom:14px;">
             <svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="var(--ac,#4b54d4)" stroke-width="1.6"><path d="M11 14.5V4.5M7 8l4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 14v2.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V14" stroke-linecap="round"/></svg>
           </div>
@@ -148,8 +152,8 @@
         <div style="margin-top:30px;padding-top:22px;border-top:1px solid #f0f0f3;">
           <div style="font-size:12px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:#a0a0a8;margin-bottom:12px;">How indexing works</div>
           <div style="display:flex;flex-direction:column;gap:11px;">
-            <div style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;"><span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">1</span><span>Your resume is split into semantic chunks and stored in a vector database.</span></div>
-            <div style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;"><span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">2</span><span>During chat, the AI retrieves relevant chunks and combines them with the job database for targeted advice.</span></div>
+            <div style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;"><span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">1</span><span>Your resume is split into chunks and stored in a vector database.</span></div>
+            <div style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;"><span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">2</span><span>During chat, the AI retrieves relevant chunks for targeted advice.</span></div>
             <div style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;"><span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">3</span><span>Re-uploading overwrites the old resume and re-indexes it.</span></div>
           </div>
         </div>
@@ -196,12 +200,20 @@ class Component extends DCLogic {
     } catch (e) { /* sidebar stays empty, not a crash */ }
     // ─────────────────────────────────────────────────────────────────────────
 
+    // ── BACKEND HOOK: GET /resume/status ─────────────────────────────────────
+    // ⚠ TODO(后端未实现):需要一个查询当前简历状态的接口,页面加载时用来
+    //   显示"已上传的简历"卡片。期望返回:
+    //     200 -> { name: string, chunks: number, updated_at: number(ms epoch) }
+    //     404 -> 尚未上传简历
+    //   接口写好后,下面这段代码无需改动即可生效。
     try {
-      // NOTE: resume metadata cached locally for the demo. With a backend you'd
-      // fetch the current resume status from the server instead.
-      const r = localStorage.getItem('aijp_resume');
-      if (r) this.setState({ resume: JSON.parse(r) });
-    } catch (e) {}
+      const res = await fetch(this.API + '/resume/status');
+      if (res.ok) {
+        const d = await res.json();
+        this.setState({ resume: { name: d.name, chunks: d.chunks, at: d.updated_at } });
+      }
+    } catch (e) { /* 接口不可用时不显示简历卡片,不影响上传功能 */ }
+    // ─────────────────────────────────────────────────────────────────────────
   }
   componentDidUpdate() { this.applyAccent(); }
 
@@ -229,33 +241,40 @@ class Component extends DCLogic {
   async handleFiles(list) {
     const file = list && list[0];
     if (!file) return;
-    if (!/\.(md|markdown|pdf)$/i.test(file.name)) { this.showToast('Only .md or .pdf files are supported'); return; }
+    if (!/\.(docx|pdf)$/i.test(file.name)) { this.showToast('Only .docx or .pdf files are supported'); return; }
     this.setState({ uploading: true, uploadPct: 0, uploadName: file.name, resume: null });
     // The 0–90% bar here is a cosmetic simulation. Wire it to real upload
     // progress (XHR onprogress) if your endpoint streams it.
     for (let p = 0; p <= 90; p += 9) { this.setState({ uploadPct: p }); await this.delay(60); }
     let chunks;
+
+
     try {
       // ⚠ BACKEND: upload the file for parsing + indexing.
       //   POST {API}/resume/upload  (multipart, field "file")  ->  { chunks }
-      const fd = new FormData(); fd.append('file', file);
+      const fd = new FormData();
+      fd.append('file', file);
 
       const res = await fetch(this.API + '/resume/upload',
                               { method: 'POST', body: fd }
                               );
 
-      if (!res.ok) throw new Error('bad');
+      if (!res.ok) throw new Error('bad status: ' + res.status);
       const data = await res.json();
-      chunks = data.chunks;
+      // ⚠ 后端目前 /resume/upload 直接返回裸数字(索引的 chunk 数),
+      //   这里两种格式都兼容;后端改成返回 { chunks } 后此行也无需再动。
+      chunks = typeof data === 'number' ? data : data.chunks;
     } catch (e) {
-      // Fallback: fake a chunk count from file size. Remove once endpoint is live.
-      chunks = Math.max(4, Math.round((file.size || 4000) / 900));
+      // 上传失败:重置上传状态并提示,不生成任何假数据
+      this.setState({ uploading: false, uploadPct: 0 });
+      this.showToast('Upload failed — please check the backend and try again');
+      return;
     }
+
     this.setState({ uploadPct: 100 });
     await this.delay(250);
     const resume = { name: file.name, chunks, at: Date.now() };
     this.setState({ uploading: false, resume });
-    try { localStorage.setItem('aijp_resume', JSON.stringify(resume)); } catch (e) {}
     this.showToast('Resume indexed');
   }
 

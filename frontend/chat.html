@@ -8,8 +8,7 @@
   BACKEND INTEGRATION  (Chat page)
   ----------------------------------------------------------------------------
   Set the API base URL in the data-props "apiBase" field at the bottom of this
-  file (e.g. "https://api.yourapp.com"). When apiBase is empty OR a request
-  fails, the page falls back to local mock data so it stays usable offline.
+  file (e.g. "https://api.yourapp.com").
 
   Endpoints this page calls — search for "BACKEND:" below to find each one:
     • POST {apiBase}/chat
@@ -277,19 +276,19 @@ class Component extends DCLogic {
 
     try {
       const res = await fetch(this.API + '/chat/sessions');
-      if (res.ok) {
-        const data = await res.json();
-        const sessions = (data.sessions || []).map(s => ({
-          id:        s.session_id,     // ← 对应后端字段 session_id
-          sid:       s.session_id,
-          title:     s.title || 'New chat',
-          messages:  s.messages || [], // ← 对应后端字段 messages [{role,content}]
-          updatedAt: s.updated_at,     // ← 对应后端字段 updated_at (ms epoch)
-        }));
-        this.setState({ sessions, activeId: urlSessionId || null });
-      }
+      if (!res.ok) throw new Error('bad status: ' + res.status);
+      const data = await res.json();
+      const sessions = (data.sessions || []).map(s => ({
+        id:        s.session_id,     // ← 对应后端字段 session_id
+        sid:       s.session_id,
+        title:     s.title || 'New chat',
+        messages:  s.messages || [], // ← 对应后端字段 messages [{role,content}]
+        updatedAt: s.updated_at,     // ← 对应后端字段 updated_at (ms epoch)
+      }));
+      this.setState({ sessions, activeId: urlSessionId || null });
     } catch (e) {
       if (urlSessionId) this.setState({ activeId: urlSessionId });
+      this.showToast('Failed to load conversation history');
     }
     // ─────────────────────────────────────────────────────────────────────────
     this._mk = setInterval(() => { if (window.marked) { clearInterval(this._mk); this.forceUpdate(); } }, 150);
@@ -311,7 +310,6 @@ class Component extends DCLogic {
     root.style.setProperty('--act', ac + '1c');
   }
 
-  delay(ms) { return new Promise(r => setTimeout(r, ms)); }
   esc(s) { return String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
   renderMd(text) {
     let html;
@@ -320,7 +318,6 @@ class Component extends DCLogic {
     return React.createElement('div', { className: 'md-body', dangerouslySetInnerHTML: { __html: html } });
   }
   activeSession() { return this.state.activeId ? this.state.sessions.find(s => s.id === this.state.activeId) : null; }
-  persist() { /* no-op: backend handles persistence */ }
   showToast(msg) { clearTimeout(this._t); this.setState({ toast: msg }); this._t = setTimeout(() => this.setState({ toast: null }), 2600); }
 
   newChat() { this.setState({ activeId: null, input: '' }); }
@@ -331,16 +328,19 @@ class Component extends DCLogic {
   confirmDelete(id) { this.setState({ confirmDeleteId: id }); }
   cancelDelete() { this.setState({ confirmDeleteId: null }); }
   // Delete a single conversation from history.
-  deleteSession(id) {
+  async deleteSession(id) {
     const session = this.state.sessions.find(s => s.id === id);
 
-
     // ── BACKEND HOOK: DELETE /chat/{session_id} ───────────────────────────────
-
-
-
     if (session?.sid) {
-      fetch(this.API + '/chat/' + session.sid, { method: 'DELETE' }).catch(() => {});
+      try {
+        const res = await fetch(this.API + '/chat/' + session.sid, { method: 'DELETE' });
+        if (!res.ok) throw new Error('bad status: ' + res.status);
+      } catch (e) {
+        this.setState({ confirmDeleteId: null });
+        this.showToast('Failed to delete conversation');
+        return;
+      }
     }
     // ─────────────────────────────────────────────────────────────────────────
     const sessions = this.state.sessions.filter(s => s.id !== id);
@@ -358,10 +358,13 @@ class Component extends DCLogic {
 
 
     // ── BACKEND HOOK: DELETE /chat/sessions ───────────────────────────────────
-
-
-
-    try { await fetch(this.API + '/chat/sessions', { method: 'DELETE' }); } catch (e) {}
+    try {
+      const res = await fetch(this.API + '/chat/sessions', { method: 'DELETE' });
+      if (!res.ok) throw new Error('bad status: ' + res.status);
+    } catch (e) {
+      this.showToast('Failed to clear conversations');
+      return;
+    }
     // ─────────────────────────────────────────────────────────────────────────
     this.setState({ sessions: [], activeId: null }, () => { this.showToast('All conversations cleared'); });
   }
@@ -392,14 +395,15 @@ class Component extends DCLogic {
                               body: JSON.stringify({ message: text, session_id: active.sid })
                               });
 
-      if (!res.ok) throw new Error('bad');
+      if (!res.ok) throw new Error('bad status: ' + res.status);
       const data = await res.json();
       active.sid = data.session_id;
       reply = data.response;
     } catch (e) {
-      // Fallback mock reply when no backend is connected. Remove once /chat is live.
-      await this.delay(750);
-      reply = this.mockReply(text);
+      // 请求失败:结束 loading 状态,把输入内容放回输入框方便重试
+      this.setState({ sending: false, input: text });
+      this.showToast('Failed to reach the server — please check the backend and try again');
+      return;
     }
 
 
@@ -412,18 +416,6 @@ class Component extends DCLogic {
     a2.updatedAt = Date.now();
     // 在这边触发重新渲染
     this.setState({ sessions: s2, sending: false });
-  }
-
-  // DEMO ONLY — placeholder responses. Delete when /chat is wired up.
-  mockReply(q) {
-    const variants = [
-      "Based on your resume, here are a few directions worth a look:\n\n### Recommended directions\n1. **Backend Engineer** — your FastAPI / distributed-systems experience is the strongest match\n2. **AI Application Engineer** — LangGraph and RAG experience are a plus\n3. **Platform / Infrastructure** — if you want to work closer to the metal\n\n### Matches in the current job database\n\n| Role | Company | Match |\n|------|---------|-------|\n| Senior Backend Engineer | Shopify | High |\n| ML Platform Engineer | Cohere | Med-High |\n| Full-Stack Developer | Wealthsimple | Medium |\n\n> Want me to run a gap analysis on one of these against your resume?",
-      "Sure. To answer more precisely I need to read your resume first —\n\n- If you haven't uploaded it yet, head to the **Resume** page and drop a `.md` or `.pdf`\n- Once it's indexed I can reference your specific experience\n\nIn the meantime, a general tip: in your bullet points use `quantified results` instead of `responsibilities`. For example, turn \"responsible for backend development\" into \"cut API p99 latency from 800ms to 120ms\" — it noticeably improves response rates.",
-      "Here's an actionable checklist for that:\n\n1. **Pick a target role** — lock in 1–2 directions, don't spray applications\n2. **Rewrite your resume** — frame each item as `Situation → Action → Result`\n3. **Apply with intent** — use the filters on the **Jobs** page to narrow the field\n4. **Prep interviews** — send me a JD for a role I recommended and I'll draft targeted questions\n\nWhich step would you like to start with?"
-    ];
-    const a = this.activeSession();
-    const n = a ? a.messages.filter(m => m.role === 'ai').length : 0;
-    return variants[n % variants.length];
   }
 
   renderVals() {

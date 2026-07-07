@@ -8,8 +8,7 @@
   BACKEND INTEGRATION  (Jobs page)
   ----------------------------------------------------------------------------
   Set the API base URL in the data-props "apiBase" field at the bottom of this
-  file. When apiBase is empty OR a request fails, the page falls back to a
-  built-in mock job list so it stays usable offline.
+  file.
 
   Endpoints this page calls — search for "BACKEND:" below to find each one:
     • GET  {apiBase}/jobs?limit&offset&search&is_remote&job_type
@@ -179,7 +178,7 @@
         </sc-if>
       </header>
 
-      <div style="flex:1;min-height:0;overflow-y:auto;padding:22px 28px 36px;">
+      <div ref="{{ listRef }}" onScroll="{{ onListScroll }}" style="flex:1;min-height:0;overflow-y:auto;padding:22px 28px 36px;">
         <sc-if value="{{ jobsEmpty }}" hint-placeholder-val="{{ false }}">
           <div style="text-align:center;padding:70px 0;color:#a0a0a8;">
             <div style="font-size:15px;font-weight:500;color:#6c6c74;margin-bottom:6px;">No matching jobs</div>
@@ -227,9 +226,11 @@
           </sc-for>
         </div>
 
-        <sc-if value="{{ hasMore }}" hint-placeholder-val="{{ false }}">
-          <div style="display:flex;justify-content:center;margin-top:24px;">
-            <button onClick="{{ onLoadMore }}" style="padding:10px 24px;border-radius:10px;border:1px solid #e2e2e8;background:#fff;color:#3a3a42;font-family:inherit;font-size:13.5px;font-weight:500;cursor:pointer;" style-hover="border-color:var(--ac,#4b54d4);color:var(--ac,#4b54d4)">{{ loadMoreLabel }}</button>
+        <!-- 滚动到底部附近时自动加载下一页;加载中显示提示 -->
+        <sc-if value="{{ loadingMore }}" hint-placeholder-val="{{ false }}">
+          <div style="display:flex;justify-content:center;align-items:center;gap:9px;margin-top:24px;color:#8a8a92;font-size:13px;">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="var(--ac,#4b54d4)" stroke-width="1.8" style="animation:spin .8s linear infinite;flex:none;"><path d="M12 7a5 5 0 1 1-1.46-3.54" stroke-linecap="round"/></svg>
+            Loading more…
           </div>
         </sc-if>
       </div>
@@ -249,11 +250,12 @@
 class Component extends DCLogic {
   state = {
     sessions: [], activeId: null,
-    jobs: [], jobsLoaded: false, jobSearch: '', filterRemote: false, filterType: 'all', filterLevel: 'all',
+    jobs: [], jobsLoaded: false, loadingMore: false, jobSearch: '', filterRemote: false, filterType: 'all', filterLevel: 'all',
     jobOffset: 0, jobTotal: 0,
     fetchOpen: false, fetchTerm: 'software engineer', fetchLocation: 'Canada', fetching: false, fetchElapsed: 0,
     toast: null, sidebarCollapsed: false,
   };
+  listRef = React.createRef();
 
   // ⚠ BACKEND: base URL of your API. Set via the "apiBase" data-prop above.
   get API() { return (this.props.apiBase || '').replace(/\/$/, ''); }
@@ -296,7 +298,6 @@ class Component extends DCLogic {
     root.style.setProperty('--act', ac + '1c');
   }
 
-  delay(ms) { return new Promise(r => setTimeout(r, ms)); }
   showToast(msg) { clearTimeout(this._t); this.setState({ toast: msg }); this._t = setTimeout(() => this.setState({ toast: null }), 2600); }
   toggleSidebar() { this.setState(s => ({ sidebarCollapsed: !s.sidebarCollapsed })); }
 
@@ -308,7 +309,12 @@ class Component extends DCLogic {
   }
 
   async loadJobs(reset) {
+    // 防止滚动事件密集触发时同一页被重复请求
+    if (this._loading) return;
+    this._loading = true;
+    if (!reset) this.setState({ loadingMore: true });
     const offset = reset ? 0 : this.state.jobOffset;
+    let ok = true;
     try {
       // ═══════════════════════════════════════════════════════════════════════
       // 【接口 2/3】GET /jobs  ── 获取职位列表（支持分页 + 三种筛选条件）
@@ -327,7 +333,7 @@ class Component extends DCLogic {
       // 前端用途：reset=true 时重新从第 0 条加载（筛选变化/初始化）；
       //           reset=false 时追加到现有列表（点击"Load more"）。
       //
-      // 失败处理：请求失败则降级到本地 mockJobs() 数据，并用 applyFilters() 在前端过滤。
+      // 失败处理：弹出 toast 提示；reset 时清空列表显示空状态。
       // ═══════════════════════════════════════════════════════════════════════
       const qs = new URLSearchParams({ limit: '24', offset: String(offset) });
       if (this.state.jobSearch) qs.set('search', this.state.jobSearch);
@@ -335,25 +341,37 @@ class Component extends DCLogic {
       if (this.state.filterType !== 'all') qs.set('job_type', this.state.filterType);
       if (this.state.filterLevel !== 'all') qs.set('job_level', this.state.filterLevel);
       const res = await fetch(this.API + '/jobs?' + qs.toString());
-      if (!res.ok) throw new Error('bad');
+      if (!res.ok) throw new Error('bad status: ' + res.status);
       const data = await res.json();
       this.setState({ jobs: reset ? data.jobs : [...this.state.jobs, ...data.jobs], jobTotal: data.total, jobOffset: offset + data.jobs.length, jobsLoaded: true });
     } catch (e) {
-      // Fallback: filter the local mock list. Remove once /jobs is live.
-      const all = this.applyFilters(this.mockJobs());
-      const slice = all.slice(offset, offset + 12);
-      this.setState({ jobs: reset ? slice : [...this.state.jobs, ...slice], jobTotal: all.length, jobOffset: offset + slice.length, jobsLoaded: true });
+      // 加载失败:reset 时清空列表显示空状态,追加加载失败则保留已有列表
+      ok = false;
+      this.setState(reset ? { jobs: [], jobTotal: 0, jobOffset: 0, jobsLoaded: true } : { jobsLoaded: true });
+      this.showToast('Failed to load jobs — please check the backend');
+    }
+    this._loading = false;
+    // 成功后检查首屏是否填满;失败时不再自动重试,避免后端挂掉时无限循环请求
+    this.setState({ loadingMore: false }, () => { if (ok) this.maybeFillViewport(); });
+  }
+
+  // 内容不足以撑满容器(没有滚动条)且还有更多数据时,继续加载下一页,
+  // 否则用户永远无法通过滚动触发加载
+  maybeFillViewport() {
+    const el = this.listRef.current;
+    if (!el) return;
+    if (this.state.jobs.length < this.state.jobTotal && el.scrollHeight <= el.clientHeight + 40) {
+      this.loadJobs(false);
     }
   }
 
-  applyFilters(all) {
-    let r = all;
-    const q = this.state.jobSearch.trim().toLowerCase();
-    if (q) r = r.filter(j => (j.title + ' ' + (j.company || '')).toLowerCase().includes(q));
-    if (this.state.filterRemote) r = r.filter(j => j.is_remote);
-    if (this.state.filterType !== 'all') r = r.filter(j => (j.job_type || '') === this.state.filterType);
-    if (this.state.filterLevel !== 'all') r = r.filter(j => (j.job_level || '') === this.state.filterLevel);
-    return r;
+  // 滚动到距底部 300px 以内时自动加载下一页
+  onListScroll() {
+    const el = this.listRef.current;
+    if (!el) return;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 300 && this.state.jobs.length < this.state.jobTotal) {
+      this.loadJobs(false);
+    }
   }
 
   async onFetchJobs() {
@@ -380,7 +398,7 @@ class Component extends DCLogic {
       // 前端用途：用户点击 "Start fetch" 按钮触发；完成后弹出 toast 提示，
       //           并自动调用 loadJobs(true) 刷新职位列表。
       //
-      // 失败处理：请求失败则 delay 1.1 秒后弹出 demo toast（纯演示，上线后删除）。
+      // 失败处理：弹出 toast 提示，保留抓取面板方便用户重试，不刷新列表。
       // ═══════════════════════════════════════════════════════════════════════
       const res = await fetch(this.API + '/jobs/fetch', {
                               method: 'POST',
@@ -392,13 +410,14 @@ class Component extends DCLogic {
                                     results_wanted:1 })
                               });
 
-      if (!res.ok) throw new Error('bad');
+      if (!res.ok) throw new Error('bad status: ' + res.status);
       const data = await res.json();
       this.showToast(data.message || ('Fetched ' + data.inserted + ' new jobs'));
     } catch (e) {
-      // Fallback demo toast. Remove once /jobs/fetch is live.
-      await this.delay(1100);
-      this.showToast('Fetched 23 new jobs (demo)');
+      clearInterval(this._fetchTimer);
+      this.setState({ fetching: false, fetchElapsed: 0 });
+      this.showToast('Fetch failed — please check the backend and try again');
+      return;
     }
     clearInterval(this._fetchTimer);
     this.setState({ fetching: false, fetchOpen: false, fetchElapsed: 0 });
@@ -412,26 +431,6 @@ class Component extends DCLogic {
     if (t < 40) return 'Saving new jobs to the database… ' + t + 's';
     return 'Re-indexing search embeddings… ' + t + 's';
   }
-
-  // DEMO ONLY — placeholder job list. Delete when /jobs is wired up.
-  mockJobs() {
-    return [
-      { id: 1, source: 'linkedin', job_url: 'https://linkedin.com', title: 'Senior Backend Engineer', company: 'Shopify', location: 'Toronto, ON', is_remote: true, job_type: 'fulltime', job_level: 'senior', date_posted: this.daysAgo(1), min_amount: 130000, max_amount: 170000, currency: 'CAD' },
-      { id: 2, source: 'indeed', job_url: 'https://indeed.com', title: 'AI Application Engineer (LLM / RAG)', company: 'Cohere', location: 'Toronto, ON', is_remote: true, job_type: 'fulltime', job_level: 'mid', date_posted: this.daysAgo(2), min_amount: 120000, max_amount: 160000, currency: 'CAD' },
-      { id: 3, source: 'linkedin', job_url: 'https://linkedin.com', title: 'Full-Stack Developer', company: 'Wealthsimple', location: 'Remote · Canada', is_remote: true, job_type: 'fulltime', job_level: 'mid', date_posted: this.daysAgo(3), min_amount: 110000, max_amount: 140000, currency: 'CAD' },
-      { id: 4, source: 'indeed', job_url: 'https://indeed.com', title: 'Machine Learning Engineer', company: 'Borealis AI', location: 'Vancouver, BC', is_remote: false, job_type: 'fulltime', job_level: 'senior', date_posted: this.daysAgo(4), min_amount: 140000, max_amount: 185000, currency: 'CAD' },
-      { id: 5, source: 'linkedin', job_url: 'https://linkedin.com', title: 'Software Engineer Intern', company: 'Faire', location: 'Kitchener, ON', is_remote: false, job_type: 'internship', job_level: 'entry', date_posted: this.daysAgo(6), min_amount: 7000, max_amount: 9000, currency: 'CAD' },
-      { id: 6, source: 'indeed', job_url: 'https://indeed.com', title: 'Platform Engineer', company: 'Clio', location: 'Burnaby, BC', is_remote: true, job_type: 'fulltime', job_level: 'mid', date_posted: this.daysAgo(8), min_amount: 115000, max_amount: 150000, currency: 'CAD' },
-      { id: 7, source: 'linkedin', job_url: 'https://linkedin.com', title: 'Backend Developer (Contract)', company: 'Hootsuite', location: 'Remote · Canada', is_remote: true, job_type: 'contract', job_level: 'mid', date_posted: this.daysAgo(11), min_amount: 90, max_amount: 120, currency: 'CAD' },
-      { id: 8, source: 'indeed', job_url: 'https://indeed.com', title: 'Data Engineer', company: 'Lightspeed', location: 'Montreal, QC', is_remote: false, job_type: 'fulltime', job_level: 'mid', date_posted: this.daysAgo(14), min_amount: 105000, max_amount: 135000, currency: 'CAD' },
-      { id: 9, source: 'linkedin', job_url: 'https://linkedin.com', title: 'Junior Frontend Developer', company: 'Ada', location: 'Toronto, ON', is_remote: true, job_type: 'fulltime', job_level: 'entry', date_posted: this.daysAgo(16), min_amount: 75000, max_amount: 95000, currency: 'CAD' },
-      { id: 10, source: 'indeed', job_url: 'https://indeed.com', title: 'Staff Software Engineer', company: 'Vidyard', location: 'Remote · Canada', is_remote: true, job_type: 'fulltime', job_level: 'senior', date_posted: this.daysAgo(20), min_amount: 160000, max_amount: 210000, currency: 'CAD' },
-      { id: 11, source: 'linkedin', job_url: 'https://linkedin.com', title: 'DevOps Engineer (Part-Time)', company: 'Jobber', location: 'Edmonton, AB', is_remote: false, job_type: 'parttime', job_level: 'mid', date_posted: this.daysAgo(22), min_amount: 60, max_amount: 80, currency: 'CAD' },
-      { id: 12, source: 'indeed', job_url: 'https://indeed.com', title: 'Cloud Infrastructure Engineer', company: 'PointClickCare', location: 'Mississauga, ON', is_remote: true, job_type: 'fulltime', job_level: 'senior', date_posted: this.daysAgo(25), min_amount: 135000, max_amount: 175000, currency: 'CAD' },
-    ];
-  }
-
-  daysAgo(n) { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); }
 
   formatSalary(j) {
     if (j.min_amount == null && j.max_amount == null) return 'Salary undisclosed';
@@ -514,9 +513,9 @@ class Component extends DCLogic {
       fetchStatusText: this.fetchStatusText(),
       fetchBtnLabel: this.state.fetching ? 'Fetching…' : 'Start fetch',
       fetchSubmitStyle: { padding: '9px 18px', borderRadius: '9px', border: 'none', background: 'var(--ac,#4b54d4)', color: '#fff', fontFamily: 'inherit', fontSize: '13.5px', fontWeight: 600, cursor: this.state.fetching ? 'default' : 'pointer', opacity: this.state.fetching ? 0.6 : 1, whiteSpace: 'nowrap' },
-      hasMore: this.state.jobs.length < this.state.jobTotal,
-      loadMoreLabel: 'Load more',
-      onLoadMore: () => this.loadJobs(false),
+      listRef: this.listRef,
+      onListScroll: () => this.onListScroll(),
+      loadingMore: this.state.loadingMore,
       toast: this.state.toast,
     };
   }

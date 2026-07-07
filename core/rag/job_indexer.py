@@ -18,6 +18,8 @@ VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
 COLLECTION_NAME = "job"
 
 
+
+# 这边逻辑一定要改,现在这边是全量重建,每次抓取新的职位都要把所有的历史职位重新embedding一边, 导致时间成本大大增加
 async def index_jobs() -> int:
     logger.info("Loading jobs from MySQL for indexing...")
     df = await jobs_to_dataframe()
