@@ -4,7 +4,10 @@ from dotenv import load_dotenv
 from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_openai import ChatOpenAI,OpenAIEmbeddings
 from langchain_chroma import Chroma
+from langchain_core.vectorstores import VectorStore
 from langchain_text_splitters import MarkdownHeaderTextSplitter
+from openai import NotFoundError
+from openai.types import vector_store
 
 load_dotenv()
 
@@ -38,8 +41,14 @@ SYSTEM_PROMPT = SystemMessage(content=(
 ))
 
 
-
 def index_resume(text) -> int:
+    # 现阶段是直接删除整个resume collection,因为现在只是单人用户
+    try:
+        client = vector_store._client
+        client.delete_collection(name=COLLECTION_NAME)
+    except Exception:
+        pass
+
     splitter = MarkdownHeaderTextSplitter(
         headers_to_split_on=[("#", "H1"), ("##", "H2"), ("###", "H3")],
         return_each_line=False,

@@ -7,7 +7,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 class Base(DeclarativeBase):
     pass
 
-
 class Job(Base):
     __tablename__ = "jobs"
 
@@ -41,6 +40,14 @@ class Session(Base):
     title: Mapped[str] = mapped_column(String(36), nullable=True)
     message_json: Mapped[str] = mapped_column(Text(4294967295), nullable=True)          # MySQL LONGTEXT 这边后续应该是会要改的,改成存储在数据库的形式,Phase1保持简单功能完善为主
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+class Resume(Base):
+    __tablename__ = "resumes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(36), nullable=False)
+    content: Mapped[str] = mapped_column(Text(4294967295), nullable=True)
+    chunks: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 

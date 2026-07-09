@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy import select, func
 import json
-from db.models import Job, Session
+from db.models import Job, Session, Resume
 from db.session import AsyncSessionLocal
 from langchain_core.messages import messages_to_dict
 
@@ -154,5 +154,25 @@ async def delete_session(session_id: str, db: AsyncSession) -> bool:
     return True
 
 # ── resume  ──────────────────────────────────────────────────────────────────────
+RESUME_ID = "resume"
+async def save_resume(fileName: str ,mdText: str,chunks: int,db: AsyncSession):
+    stmt = mysql_insert(Resume).values(
+        id = RESUME_ID,
+        name = fileName,
+        content = mdText,
+        chunks = chunks,
+    )
+    stmt = stmt.on_duplicate_key_update(
+        name = stmt.inserted.name,
+        content = stmt.inserted.content,
+        chunks = stmt.inserted.chunks,
+        updated_at = func.now(),
+    )
+    await db.execute(stmt)
+    await db.commit()
 
+
+async def get_resume(db: AsyncSession) -> Resume | None:
+    result = await db.execute(select(Resume))
+    return result.scalars().one_or_none()
 

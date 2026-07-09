@@ -13,7 +13,7 @@ async def fetch_and_store_jobs(
     search_term: str = "software engineer",
     location: str = "Toronto,Canada",
     site_names: Optional[list[str]] = None,
-    results_wanted: int = 200,
+    results_wanted: int = 50,
     reindex: bool = True,
 ) -> int:
     if site_names is None:
