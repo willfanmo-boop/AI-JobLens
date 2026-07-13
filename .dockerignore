@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.git/
+.idea/
+.claude/
+.DS_Store
+*env/
+vector_db/
+docs/
+.env

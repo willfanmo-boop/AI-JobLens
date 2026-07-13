@@ -18,15 +18,12 @@ Thumbs.db
 env/
 venv/
 ENV/
-env.bak/
-venv.bak/
 
 # Project specific data and storage
 data/
 docs/
 vector_db/
 .claude/
-
 
 # IDEs and Editors
 .idea/
