@@ -29,9 +29,14 @@ class Job(Base):
     __table_args__ = (UniqueConstraint("job_url", name="uq_job_url"),)
 
 
-# Needs to be implemented
-# class User(Base):
-#     pass
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    name: Mapped[str] = mapped_column(String(36), nullable=False)
+    email: Mapped[str] = mapped_column(String(36), nullable=False)
+    password: Mapped[str] = mapped_column(String(36), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class Session(Base):

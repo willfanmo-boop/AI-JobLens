@@ -6,15 +6,24 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt .
+# 把uv这个工具本身拷进来,不需要额外安装
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-# --no-cache-dir 是不使用pip的下载缓存
-RUN pip install --no-cache-dir -r requirements.txt
+COPY pyproject.toml uv.lock ./
+
+# 根据uv.lock精确安装依赖(--frozen表示不允许更新lock文件)
+RUN uv sync --frozen --no-install-project
 
 COPY . .
+
+RUN uv sync --frozen
 
 # 声明式端口
 EXPOSE 8000
 
 # 真正运行的指令
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000","--reload"]
+# 这边显示指定了host是 0.0.0.0 而不是localhost
+# 是因为docker 容器内的网络和宿主机是隔离的
+# localhost 只代表容器 itself
+# 0.0.0.0 代表容器对外部暴露
+CMD ["uv", "run", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000","--reload"]

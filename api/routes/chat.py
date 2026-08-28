@@ -1,6 +1,5 @@
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
-from nltk.downloader import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from langchain_core.messages import HumanMessage, messages_from_dict
 import json
