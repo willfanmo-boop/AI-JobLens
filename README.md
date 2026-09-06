@@ -1,4 +1,4 @@
-# AI Job Platform
+# AI Job Lens
 
 An AI-powered job search assistant. Scrapes job listings, indexes them (and your resume) into a vector store, and lets you chat with an agent that can answer questions and recommend jobs using RAG.
 

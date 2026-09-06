@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy import select, func
 import json
-from db.models import Job, Session, Resume
+from db.models import Job, Session, Resume, User
 from db.session import AsyncSessionLocal
 from langchain_core.messages import messages_to_dict
 
@@ -175,4 +175,21 @@ async def save_resume(fileName: str ,mdText: str,chunks: int,db: AsyncSession):
 async def get_resume(db: AsyncSession) -> Resume | None:
     result = await db.execute(select(Resume))
     return result.scalars().one_or_none()
+
+# ── user ──────────────────────────────────────────────────────────────────────
+
+async def create_user(db: AsyncSession, user: User) -> User:
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return user
+
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+
+async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
+    stmt = select(User).where(User.email == email.strip().lower())
+    result = await db.execute(stmt)
+    return result.scalars().one_or_none()
+
 

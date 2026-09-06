@@ -1,6 +1,6 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr, Field, model_validator
 from typing import Optional
-from datetime import date
+from datetime import date, datetime
 
 
 # ── Chat ──────────────────────────────────────────────────────────────────────
@@ -26,6 +26,7 @@ class HistoryResponse(BaseModel):
 
 
 # ── Sessions ──────────────────────────────────────────────────────────────────────
+
 class SessionRecord(BaseModel):
     session_id: str
 
@@ -65,3 +66,46 @@ class JobRecord(BaseModel):
 class JobListResponse(BaseModel):
     total: int
     jobs: list[JobRecord]
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+
+class UserOut(BaseModel):
+    id: int
+    email: EmailStr
+    name: Optional[str] = None
+    avatar_url: Optional[str] = None
+    created_at: datetime
+    
+    model_config = {"from_attributes": True}
+
+class AuthResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class RegisterRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    name: Optional[str] = None
+    @model_validator(mode="after")
+    def set_default_name(self):
+        if not self.name:
+            self.name = self.email.split("@")[0][:50]
+        return self
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+
+class MeRequest(BaseModel):
+    pass
+
+class LogoutRequest(BaseModel):
+    pass
+
+class CheckEmailRequest(BaseModel):
+    email: str
+
+class CheckEmailResponse(BaseModel):
+    exists: bool
