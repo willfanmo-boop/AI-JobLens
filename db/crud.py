@@ -7,8 +7,8 @@ import json
 from db.models import Job, Session, Resume, User
 from db.session import AsyncSessionLocal
 from langchain_core.messages import messages_to_dict
-
-
+from uuid import uuid4
+from api.deps import Identity
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> int:
@@ -132,7 +132,6 @@ async def get_all_sessions(db: AsyncSession):
     result = await db.execute(query)
     return result.scalars().all()
 
-
 async def save_history(db: AsyncSession, session_id:str, title: str, message: list):
     json_str = json.dumps(messages_to_dict(message))
     existing = await get_session(db, session_id)
@@ -154,42 +153,42 @@ async def delete_session(session_id: str, db: AsyncSession) -> bool:
     return True
 
 # ── resume  ──────────────────────────────────────────────────────────────────────
-RESUME_ID = "resume"
-async def save_resume(fileName: str ,mdText: str,chunks: int,db: AsyncSession):
+async def save_resume(identity: Identity,fileName: str, mdText: str,chunks: int,db: AsyncSession):
+    id = str(uuid4())
     stmt = mysql_insert(Resume).values(
-        id = RESUME_ID,
+        id = id,
+        user_id = identity.user_id,
+        anon_id = identity.anon_id,
         name = fileName,
         content = mdText,
         chunks = chunks,
     )
-    stmt = stmt.on_duplicate_key_update(
-        name = stmt.inserted.name,
-        content = stmt.inserted.content,
-        chunks = stmt.inserted.chunks,
-        updated_at = func.now(),
-    )
     await db.execute(stmt)
     await db.commit()
 
-
-async def get_resume(db: AsyncSession) -> Resume | None:
-    result = await db.execute(select(Resume))
+async def get_resume(identity: Identity, db: AsyncSession) -> Resume | None:
+    if identity.anon_id:
+        stmt = select(Resume).where(Resume.anon_id == identity.anon_id)
+    else:
+        stmt = select(Resume).where(Resume.user_id == identity.user_id)
+    result = await db.execute(stmt)
     return result.scalars().one_or_none()
 
 # ── user ──────────────────────────────────────────────────────────────────────
-
 async def create_user(db: AsyncSession, user: User) -> User:
     db.add(user)
     await db.commit()
     await db.refresh(user)
     return user
 
-
 # ── Auth ──────────────────────────────────────────────────────────────────────
-
 async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
     stmt = select(User).where(User.email == email.strip().lower())
     result = await db.execute(stmt)
     return result.scalars().one_or_none()
 
+async def get_user_by_id(db: AsyncSession, user_id: int) -> User | None:
+    stmt = select(User).where(User.id == user_id)
+    result = await db.execute(stmt)
+    return result.scalars().one_or_none()
 

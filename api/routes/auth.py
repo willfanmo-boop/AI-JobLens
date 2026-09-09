@@ -1,22 +1,20 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from argon2 import PasswordHasher
-from api.schemas import RegisterRequest, LoginRequest, MeRequest, LogoutRequest, CheckEmailRequest, CheckEmailResponse, AuthResponse
+from api.schemas import RegisterRequest, LoginRequest, CheckEmailRequest, CheckEmailResponse, AuthResponse, UserOut
+from api.deps import get_user_id
 from db.session import get_db
-from db.crud import get_user_by_email, create_user
+from db.crud import create_user, get_user_by_email, get_user_by_id
 from db.models import User
-from core.auth import verify_password, create_access_token, decode_access_token
+from core.auth import verify_password, create_access_token, decode_access_token, hash_password
 
-ph = PasswordHasher()
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-# register
-@router.post("/register")
+@router.post("/register", response_model=AuthResponse)
 async def register(request: RegisterRequest, db: AsyncSession = Depends(get_db)):
     existing = await get_user_by_email(db, request.email)
     if existing:
         raise HTTPException(status_code=409, detail="Email already registered")
-    password_hash = ph.hash(request.password)
+    password_hash = hash_password(request.password)
     user = User (
         email = request.email.strip().lower(),
         password_hash = password_hash,
@@ -36,15 +34,11 @@ async def register(request: RegisterRequest, db: AsyncSession = Depends(get_db))
         user=user
     )
 
-
-# login
-@router.post("/login")
+@router.post("/login", response_model=AuthResponse)
 async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
     user = await get_user_by_email(db, request.email.strip().lower())
 
-    # if not user or not user.is_active or not user.is_verified:
-    #     raise HTTPException(status_code=401, detail="Invalid credentials")
-
+    # TODO add check email is verified and not locked
     if not user or not verify_password(request.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
@@ -55,19 +49,17 @@ async def login(request: LoginRequest, db: AsyncSession = Depends(get_db)):
         user=user
     )
     
+@router.get("/me",response_model=UserOut)
+async def me(user_id: int = Depends(get_user_id), db: AsyncSession = Depends(get_db)):
+    user = await get_user_by_id(db, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user
 
-
-# me 
-@router.get("/me")
-async def me(request: MeRequest, db: AsyncSession = Depends(get_db)):
-    pass
-
-# logout
 @router.post("/logout")
-async def logout(request: LogoutRequest, db: AsyncSession = Depends(get_db)):
-    pass
+async def logout(db: AsyncSession = Depends(get_db)):
+    return { "ok": True }
 
-# check_email
 @router.post("/check-email", response_model=CheckEmailResponse)
 async def check_email(request: CheckEmailRequest, db: AsyncSession = Depends(get_db)):
     clean_email = request.email.strip().lower()
