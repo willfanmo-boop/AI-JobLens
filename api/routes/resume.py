@@ -1,3 +1,4 @@
+import io
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from core.rag.resume_indexer import index_resume,text_processer
@@ -25,11 +26,12 @@ async def upload_resume(file: UploadFile = File(...),db: AsyncSession = Depends(
             plainText = "\n".join(page.get_text() for page in doc)
         mdText = await text_processer(plainText)
     elif fileType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
-        doc = docx.Document(file)
+        content = await file.read()
+        doc = docx.Document(io.BytesIO(content))
         text_list = [para.text for para in doc.paragraphs]
         plainText = "\n".join(text_list)
         mdText = await text_processer(plainText)
-    chunks = index_resume(mdText)
+    chunks = index_resume(mdText,identity)
     await save_resume(identity,fileName, mdText, chunks,db)
     return chunks
 

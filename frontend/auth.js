@@ -80,12 +80,8 @@
  * 之后所有请求都带 `X-Anon-Id: <anon_id>`,让游客的聊天记录/简历能够互相隔离、
  * 刷新页面/关闭重开也不丢(直到清缓存或换设备)。
  *
- * 登录或注册成功后,前端会把当前 anon_id 一起发给后端:
- *     POST {apiBase}/auth/login    req: { email, password, anon_id }
- *     POST {apiBase}/auth/register req: { email, password, name, anon_id }
- * 后端应在登录/注册成功后,把 anon_id 名下的 sessions/resumes 记录"认领"过户到
- * 新登录的 user_id(例如 `UPDATE sessions SET user_id=?, anon_id=NULL WHERE anon_id=?`),
- * 这样游客期间的聊天记录不会因为登录而消失。anon_id 本身不需要后端预先签发。
+ * 登录/注册不做游客数据认领(已决定砍掉这部分):游客期间的 session/resume
+ * 仍然挂在 anon_id 下,登录后不会自动过户到 user_id,游客历史在登录后不可见。
  * ==========================================================================*/
 (function () {
   const STORAGE_KEY = 'joblens.auth.v1';   // localStorage: { access_token, user, saved_at }
@@ -150,8 +146,8 @@
 
   const api = {
     checkEmail: (base, email) => request(base, '/auth/check-email', { method: 'POST', body: { email } }),
-    login: (base, email, password) => request(base, '/auth/login', { method: 'POST', body: { email, password, anon_id: getAnonId() } }),
-    register: (base, email, password, name) => request(base, '/auth/register', { method: 'POST', body: { email, password, name: name || null, anon_id: getAnonId() } }),
+    login: (base, email, password) => request(base, '/auth/login', { method: 'POST', body: { email, password } }),
+    register: (base, email, password, name) => request(base, '/auth/register', { method: 'POST', body: { email, password, name: name || null } }),
     me: (base) => request(base, '/auth/me', { auth: true }),
     logout: (base) => request(base, '/auth/logout', { method: 'POST', auth: true }),
   };

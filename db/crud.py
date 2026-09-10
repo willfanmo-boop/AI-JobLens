@@ -122,30 +122,42 @@ def _to_row(j: dict) -> dict:
     }
 
 # ── Session ──────────────────────────────────────────────────────────────────────
-async def get_session(db: AsyncSession, session_id: str | None = None):
-    query = select(Session).where(Session.id == session_id)
-    result = await db.execute(query)
+async def get_session(db: AsyncSession, session_id: str, identity: Identity | None = None):
+    stmt = select(Session).where(Session.id == session_id)
+    if identity is not None:
+        if identity.anon_id:
+            stmt = stmt.where(Session.anon_id == identity.anon_id)
+        else:
+            stmt = stmt.where(Session.user_id == identity.user_id)
+    result = await db.execute(stmt)
     return result.scalars().one_or_none()
 
-async def get_all_sessions(db: AsyncSession):
-    query = select(Session)
-    result = await db.execute(query)
+async def get_all_sessions(db: AsyncSession, identity: Identity):
+    if identity.anon_id:
+        stmt = select(Session).where(Session.anon_id == identity.anon_id)
+    else:
+        stmt = select(Session).where(Session.user_id == identity.user_id)
+    result = await db.execute(stmt)
     return result.scalars().all()
 
-async def save_history(db: AsyncSession, session_id:str, title: str, message: list):
+async def save_history(db: AsyncSession, session_id: str, identity: Identity, title: str, message: list):
     json_str = json.dumps(messages_to_dict(message))
-    existing = await get_session(db, session_id)
+    existing = await get_session(db, session_id, identity)
     if existing:
         existing.message_json = json_str
+        existing.title = title
     else:
         db.add(Session(
             id = session_id,
+            user_id = identity.user_id,
+            anon_id = identity.anon_id,
             title = title,
             message_json=json_str,
         ))
+    await db.commit()
 
-async def delete_session(session_id: str, db: AsyncSession) -> bool:
-    session = await get_session(db, session_id)
+async def delete_session(session_id: str, db: AsyncSession, identity: Identity | None = None) -> bool:
+    session = await get_session(db, session_id, identity)
     if not session:
         return False
     await db.delete(session)
@@ -154,18 +166,23 @@ async def delete_session(session_id: str, db: AsyncSession) -> bool:
 
 # ── resume  ──────────────────────────────────────────────────────────────────────
 async def save_resume(identity: Identity,fileName: str, mdText: str,chunks: int,db: AsyncSession):
-    id = str(uuid4())
-    stmt = mysql_insert(Resume).values(
-        id = id,
-        user_id = identity.user_id,
-        anon_id = identity.anon_id,
-        name = fileName,
-        content = mdText,
-        chunks = chunks,
-    )
-    await db.execute(stmt)
+    existing = await get_resume(identity, db)
+    if existing:
+        existing.name = fileName
+        existing.content = mdText
+        existing.chunks = chunks
+    else:
+        db.add(Resume(
+            id=str(uuid4()),
+            user_id=identity.user_id,
+            anon_id=identity.anon_id,
+            name=fileName,
+            content=mdText,
+            chunks=chunks,
+        ))
     await db.commit()
-
+    
+    
 async def get_resume(identity: Identity, db: AsyncSession) -> Resume | None:
     if identity.anon_id:
         stmt = select(Resume).where(Resume.anon_id == identity.anon_id)

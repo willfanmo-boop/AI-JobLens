@@ -21,30 +21,11 @@ VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
 chat_model = ChatOpenAI(model="gpt-4o-mini")
 embedding = OpenAIEmbeddings(model="text-embedding-3-small")
 
-resume_vectorstore = Chroma(
-    collection_name="resume",
-    embedding_function=embedding,
-    persist_directory=VECTOR_DB_PATH,
-)
-
 job_vectorstore = Chroma(
     collection_name="job",
     embedding_function=embedding,
     persist_directory=VECTOR_DB_PATH,
 )
-
-
-@tool
-def resume_retriever(query: str, k_results: int = 3) -> str:
-    """
-    Look up the user's personal background, skills, and work experience from their resume.
-    k_results: Number of resume snippets to retrieve.
-    """
-    docs = resume_vectorstore.similarity_search(query, k=k_results)
-    return "\n\n".join(
-        f"Source: {d.metadata}\nContent: {d.page_content}" for d in docs
-    )
-
 
 @tool
 def chroma_job_retriever(query: str, k_results: int = 3) -> str:
@@ -98,13 +79,30 @@ SYSTEM_PROMPT = SystemMessage(content=(
     "- Skills / trends / market questions → use `pandas_job_retriever` AND `chroma_job_retriever` together.\n"
     "- 'Find me jobs' / 'what matches my resume' → `chroma_job_retriever`.\n"
     "- Anything about the user's own experience → `resume_retriever`.\n\n"
-    "If a tool returns no results, say so honestly. Never fabricate job listings."
+    "- **IMPORTANT (Resume Missing)**: If the user asks for personalized job recommendations or questions about their resume, "
+    "and `resume_retriever` returns empty/no information, do NOT make up any background. Politely inform the user that you cannot find their resume, "
+    "and kindly suggest that they upload their resume on the Resume tab first so you can provide tailored suggestions.\n"
+    "- Never fabricate job listings."
 ))
 
-tools = [resume_retriever, chroma_job_retriever, pandas_job_retriever]
-
-agent = create_agent(
-    model=chat_model,
-    tools=tools,
-    system_prompt=SYSTEM_PROMPT,
+def build_agent(resume_collection_name: str):
+    resume_vectorstore = Chroma(
+        collection_name=resume_collection_name,
+        embedding_function=embedding,
+        persist_directory=VECTOR_DB_PATH,
+    )
+    @tool
+    def resume_retriever(query: str, k_results: int = 3) -> str:
+        """
+        Look up the user's personal background, skills, and work experience from their resume.
+        k_results: Number of resume snippets to retrieve.
+        """
+        docs = resume_vectorstore.similarity_search(query, k=k_results)
+        return "\n\n".join(
+            f"Source: {d.metadata}\nContent: {d.page_content}" for d in docs
+        )
+    return create_agent(
+        model=chat_model,
+        tools=[resume_retriever, chroma_job_retriever, pandas_job_retriever],
+        system_prompt=SYSTEM_PROMPT,
 )

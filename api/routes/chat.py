@@ -1,24 +1,28 @@
+import logging
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from langchain_core.messages import HumanMessage, messages_from_dict
 import json
 from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
-from core.agent import agent
+from core.agent import build_agent
 from db.crud import get_session, save_history, delete_session, get_all_sessions
 from db.session import get_db
+from api.deps import Identity,get_identity
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 @router.post("", response_model=ChatResponse)
-async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
+async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db),identity = Depends(get_identity) ):
 
     # Send a message to the AI Career Assistant
     session_id = request.session_id if request.session_id else str(uuid4())
 
     # 这边肯定要改,现在是没有一个db的查找, 但是我们再后期肯定是需要的
     # 这边是根据前端返回的内容,然后提取session-id,并且在db中查找是否存在
-    db_session = await get_session(db, session_id)
+    db_session = await get_session(db, session_id, identity)
     if db_session and db_session.message_json:
         # 这边我获取的是db_session的json格式,但是Langchain不支持JSON格式
         # json.loads()把json转换成python格式, messages_from_dict转换成LangChain的格式
@@ -39,20 +43,23 @@ async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db)):
         #         AIMessage(content="你也好！很高兴为你服务。", additional_kwargs={}, response_metadata={'token_usage': {'total_tokens': 20}, 'model_name': 'gpt-4o'}, id='run-12345')
         #     ]
         # }
-        result = agent.invoke({"messages": history[-10:]})
+        resume_collection_name = f"Resume_{identity.user_id or identity.anon_id}"
+        agent = build_agent(resume_collection_name)
+        result = await agent.ainvoke({"messages": history[-10:]})
         ai_message = result["messages"][-1]
         history.append(ai_message)
         title = history[0].content[:20]
 
-        await save_history(db,session_id,title,history)
+        await save_history(db, session_id, identity, title, history)
         return ChatResponse(response=ai_message.content, session_id=session_id)
     except Exception as e:
+        logger.exception("chat request failed (session_id=%s)", session_id)
         history.pop()
         raise HTTPException(status_code=500, detail=str(e))
 
 @router.get("/sessions")
-async def list_sessions(db: AsyncSession = Depends(get_db)):
-    sessions = await get_all_sessions(db)
+async def list_sessions(db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):
+    sessions = await get_all_sessions(db, identity)
     result = []
     for s in sessions:
         raw_message = messages_from_dict(json.loads(s.message_json)) if s.message_json else []
@@ -70,16 +77,16 @@ async def list_sessions(db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/sessions")
-async def clear_all_sessions(db: AsyncSession = Depends(get_db)):
-    sessions = await get_all_sessions(db)
+async def clear_all_sessions(db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):
+    sessions = await get_all_sessions(db, identity)
     for session in sessions:
         session_id = session.id
-        await delete_session(session_id, db)
+        await delete_session(session_id, db, identity)
 
 
 @router.get("/{session_id}/history", response_model=HistoryResponse)
-async def get_history(session_id: str, db: AsyncSession = Depends(get_db)):
-    session = await get_session(db, session_id)
+async def get_history(session_id: str, db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):
+    session = await get_session(db, session_id, identity)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
@@ -97,8 +104,8 @@ async def get_history(session_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.delete("/{session_id}")
-async def clear_session(session_id: str, db: AsyncSession = Depends(get_db)):
-    flag = await delete_session(session_id, db)
+async def clear_session(session_id: str, db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):
+    flag = await delete_session(session_id, db, identity)
     if not flag:
         raise HTTPException(status_code=404, detail="Session not found")
     return {"message": f"Session '{session_id}' cleared"}

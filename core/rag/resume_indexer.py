@@ -6,6 +6,7 @@ from langchain_openai import ChatOpenAI,OpenAIEmbeddings
 from langchain_chroma import Chroma
 from langchain_core.vectorstores import VectorStore
 from langchain_text_splitters import MarkdownHeaderTextSplitter
+from api.deps import Identity
 
 load_dotenv()
 
@@ -13,7 +14,6 @@ logger = logging.getLogger(__name__)
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
-COLLECTION_NAME = "resume"
 
 chat_model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
 SYSTEM_PROMPT = SystemMessage(content=(
@@ -39,17 +39,22 @@ SYSTEM_PROMPT = SystemMessage(content=(
 ))
 
 
-def index_resume(text) -> int:
+def index_resume(text: str,identity:Identity) -> int:
     embedding = OpenAIEmbeddings(model="text-embedding-3-small")
+    collection_name = f"Resume_{identity.user_id or identity.anon_id}"
 
-    # 现阶段是直接删除整个resume collection,因为现在只是单人用户
+    # 现阶段是只能上传一份简历,如果上传新的简历就直接覆盖老的简历
+    # 这部分以后要修改,支持用户最多上传3份简历
     existing = Chroma(
-        collection_name=COLLECTION_NAME,
+        collection_name=collection_name,
         embedding_function=embedding,
         persist_directory=VECTOR_DB_PATH,
     )
-    existing.delete_collection()
-
+    try: 
+        existing.delete_collection()
+    except Exception:
+        pass
+    
     splitter = MarkdownHeaderTextSplitter(
         headers_to_split_on=[("#", "H1"), ("##", "H2"), ("###", "H3")],
         return_each_line=False,
@@ -64,7 +69,7 @@ def index_resume(text) -> int:
     Chroma.from_documents(
         documents=docs,
         embedding=embedding,
-        collection_name=COLLECTION_NAME,
+        collection_name=collection_name,
         persist_directory=VECTOR_DB_PATH,
     )
     logger.info(f"Indexed {len(docs)} resume chunks into Chroma")

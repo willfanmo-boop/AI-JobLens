@@ -5,9 +5,12 @@ An AI-powered job search assistant. Scrapes job listings, indexes them (and your
 ## Features
 
 - **Job scraping** — fetch listings from job boards via [JobSpy](https://github.com/speedyapply/JobSpy) and store them in MySQL
-- **Resume parsing** — upload a PDF/DOCX resume, extract and chunk it for retrieval
-- **RAG-powered chat** — LangChain/LangGraph agent (Chroma vector store) with persistent chat history
+- **Multi-user accounts** — email/password registration and login (JWT), or use the app anonymously as a guest
+- **Resume parsing** — upload a PDF/DOCX resume, extract and chunk it for retrieval; each user's (or guest's) resume is indexed and retrieved in isolation
+- **RAG-powered chat** — LangChain/LangGraph agent (Chroma vector store) with persistent, per-user chat history
 - **REST API** — FastAPI backend with a lightweight static frontend
+
+> **Note**: Guest data (chat history, resume) is tied to a browser-local anonymous ID and is **not** migrated into your account when you register or log in — it's kept isolated by design, not merged.
 
 ## Tech Stack
 
@@ -50,6 +53,7 @@ OPENAI_API_KEY=your_key_here
 MYSQL_URL=mysql+asyncmy://user:password@localhost/dbname
 MYSQL_ROOT_PASSWORD=your_password
 MYSQL_DATABASE=your_db
+JWT_SECRET=your_jwt_secret_here
 ```
 
 ### Run
@@ -68,14 +72,22 @@ docker compose up --build
 
 ## API Overview
 
+Most endpoints require an identity: either `Authorization: Bearer <token>` (logged in) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is fully public.
+
 | Endpoint | Method | Description |
 |---|---|---|
+| `/auth/register` | POST | Register a new account |
+| `/auth/login` | POST | Log in and receive a JWT |
+| `/auth/me` | GET | Get the current user's profile |
+| `/auth/logout` | POST | Log out |
+| `/auth/check-email` | POST | Check whether an email is already registered |
 | `/chat` | POST | Send a message to the AI assistant |
-| `/chat/sessions` | GET | List chat sessions |
+| `/chat/sessions` | GET | List chat sessions for the current identity |
+| `/chat/sessions` | DELETE | Clear all sessions for the current identity |
 | `/chat/{session_id}/history` | GET | Get session history |
 | `/chat/{session_id}` | DELETE | Clear a session |
 | `/jobs/fetch` | POST | Scrape and index jobs |
 | `/jobs` | GET | List jobs (paginated, filterable) |
-| `/resume/upload` | POST | Upload and index a resume |
-| `/resume/status` | GET | Get indexed resume status |
+| `/resume/upload` | POST | Upload and index a resume for the current identity |
+| `/resume/status` | GET | Get indexed resume status for the current identity |
 
