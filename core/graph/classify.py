@@ -1,0 +1,72 @@
+"""classify_intent: one structured-output call -> {intent, search_query, filters}."""
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_openai import ChatOpenAI
+
+from core.graph.state import IntentDecision
+
+CLASSIFIER_MODEL = "gpt-4o-mini"
+# earlier messages shown to the classifier, besides the latest one
+HISTORY_MESSAGES = 6
+_MAX_ANSWER_CHARS = 300
+
+CLASSIFY_PROMPT = """You route a job-seeker's latest message in a career-assistant chat.
+
+Intents:
+- resume_lookup: questions about the user's OWN background, skills or experience ("what was my last job?").
+- job_search: find job postings matching criteria the user states ("backend jobs in Toronto").
+- resume_match: find job postings that fit the user's resume ("jobs that match my resume",
+  "what roles am I qualified for?"), even when they add constraints ("...in Toronto", "remote ones").
+- market_analysis: statistics over many postings: counts, shares, most common skills, salaries,
+  trends, which cities/companies hire most.
+
+search_query:
+- If the latest message stands on its own, copy it verbatim.
+- If it depends on earlier turns ("what about Vancouver?", "any remote ones?", "and for seniors?"),
+  rewrite it into a self-contained request using ONLY words that appear in the conversation.
+  Keep every content word of the latest message ("remote", "senior", a city) and do not add synonyms,
+  skills or any other new words.
+  Example: after "data engineer jobs in Toronto", "what about Vancouver?" -> "data engineer jobs in Vancouver",
+  and then "any remote ones?" -> "remote data engineer jobs in Vancouver".
+- For market_analysis, this is the self-contained statistics question.
+
+filters (job_search and resume_match only; leave them all null for other intents):
+- location: a city/region the user restricts to. is_remote: true for remote-only, false for onsite-only.
+  level: entry (junior, new grad, intern), mid, or senior (incl. staff, lead, principal).
+- Set a filter only when the user states that constraint, in the latest message or an earlier turn of
+  the SAME search. When the latest message refines the previous search, keep the previous turn's
+  filters (shown as `resolved` below) and apply the change: a new location replaces the old one,
+  "any remote ones?" adds is_remote=true and keeps the location, "anywhere" / "forget the location"
+  drops it.
+- A new, unrelated search starts with no filters.
+
+Conversation (oldest first; `resolved` is how each assistant turn was handled):
+{transcript}"""
+
+
+def format_transcript(messages: Sequence[BaseMessage]) -> str:
+    lines = []
+    for m in list(messages)[-(HISTORY_MESSAGES + 1):]:
+        if isinstance(m, HumanMessage):
+            lines.append(f"User: {m.content}")
+        elif isinstance(m, AIMessage):
+            text = str(m.content)
+            if len(text) > _MAX_ANSWER_CHARS:
+                text = text[:_MAX_ANSWER_CHARS] + " ..."
+            lines.append(f"Assistant: {text}")
+            if r := m.additional_kwargs.get("retrieval"):
+                lines.append(f"  resolved: intent={r.get('intent')}, search_query={r.get('search_query')!r}, "
+                             f"filters={r.get('filters') or {}}")
+    return "\n".join(lines)
+
+
+class LLMClassifier:
+    def __init__(self, model: str = CLASSIFIER_MODEL):
+        self._llm = ChatOpenAI(model=model, temperature=0).with_structured_output(
+            IntentDecision, method="function_calling")
+
+    async def __call__(self, messages: Sequence[BaseMessage]) -> IntentDecision:
+        return await self._llm.ainvoke(CLASSIFY_PROMPT.format(transcript=format_transcript(messages)))

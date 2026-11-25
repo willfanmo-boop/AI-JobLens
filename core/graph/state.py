@@ -1,0 +1,87 @@
+"""State, per-request context and retrieval result types of the chat graph."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Annotated, Literal, Protocol, TypedDict
+
+from langchain_core.messages import AnyMessage
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+
+from core.graph.filters import JobFilters
+from core.retrieval_config import RetrievalSettings
+
+Intent = Literal["resume_lookup", "job_search", "resume_match", "market_analysis"]
+
+
+class IntentDecision(BaseModel):
+    """classify_intent's structured output (GLOSSARY: Intent, Search Query, Job Filter)."""
+    intent: Intent = Field(description=(
+        "resume_lookup: about the user's own background, answered only from their resume. "
+        "job_search: job postings matching criteria stated in the conversation. "
+        "resume_match: job postings that fit the user's resume (the resume itself is the query). "
+        "market_analysis: statistics across job postings (counts, distributions, common skills, "
+        "salaries, trends)."))
+    search_query: str = Field(description=(
+        "The latest user message verbatim if it stands on its own; otherwise that message completed "
+        "ONLY with words from earlier turns. Never add synonyms or new terms."))
+    filters: JobFilters = Field(default_factory=JobFilters, description=(
+        "Hard constraints on job postings for job_search and resume_match; empty otherwise."))
+
+
+class ChatState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    intent: Intent
+    search_query: str
+    filters: JobFilters
+    # rendered retrieval output handed to generate
+    results: str
+    # set by a retrieval node to answer without the LLM (no resume, still processing)
+    reply: str | None
+    # job ids shown in this turn ("show me more like the second one", later)
+    last_job_ids: list[str]
+
+
+@dataclass
+class JobHit:
+    job_id: str
+    title: str | None
+    company: str | None
+    location: str | None
+    is_remote: bool | None
+    level: str | None
+    url: str | None
+    text: str
+
+
+@dataclass
+class ResumeSnippet:
+    section: str | None
+    entry: str | None
+    text: str
+
+
+class Retriever(Protocol):
+    async def search_jobs(self, query: str, filters: JobFilters,
+                          settings: RetrievalSettings) -> list[JobHit]:
+        """Non-expired Job Postings, best first."""
+        ...
+
+    async def search_resume(self, query: str, settings: RetrievalSettings) -> list[ResumeSnippet]:
+        """Chunks of the Identity's Active Resume, in document order."""
+        ...
+
+
+@dataclass
+class ActiveResume:
+    id: str
+    content: str  # Markdown
+
+
+@dataclass
+class ChatContext:
+    """Per-request dependencies (LangGraph runtime context), not part of the state."""
+    retriever: Retriever
+    resume: ActiveResume | None
+    # an upload is being processed; only shown when there is no Active Resume yet
+    resume_processing: bool = False

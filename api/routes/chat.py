@@ -5,9 +5,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from langchain_core.messages import HumanMessage, messages_from_dict
 import json
 from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
-from core.agent import build_agent
+from core.graph.retrieval import MilvusRetriever
+from core.graph.state import ActiveResume, ChatContext
 from core.rag.resume_indexer import owner_id
-from db.crud import get_session, save_history, delete_session, get_all_sessions, get_resume
+from db.crud import get_session, save_history, delete_session, get_all_sessions, get_resume, get_latest_resume
 from db.session import get_db
 from api.deps import Identity,get_identity
 
@@ -45,9 +46,16 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         #     ]
         # }
         active = await get_resume(identity, db)
+        latest = None if active else await get_latest_resume(identity, db)
         state = http_request.app.state
-        agent = build_agent(state.embedder, state.milvus, owner_id(identity), active.id if active else None)
-        result = await agent.ainvoke({"messages": history[-10:]})
+        ctx = ChatContext(
+            retriever=MilvusRetriever(state.embedder, state.milvus, owner_id(identity),
+                                      active.id if active else None),
+            resume=ActiveResume(id=active.id, content=active.content or "") if active else None,
+            resume_processing=latest is not None and latest.status == "processing",
+        )
+        # the graph is compiled once at startup (main.py lifespan)
+        result = await state.chat_graph.ainvoke({"messages": history[-10:]}, context=ctx)
         ai_message = result["messages"][-1]
         history.append(ai_message)
         title = history[0].content[:20]

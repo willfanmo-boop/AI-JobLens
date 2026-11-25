@@ -1,5 +1,5 @@
 """Resume heading normalisation + chunking on the MinerU output shapes seen in practice."""
-from core.ingest.resume_markdown import chunk_resume, normalize_headings, strip_contact
+from core.ingest.resume_markdown import chunk_resume, normalize_headings, resume_match_query, strip_contact
 
 # PDF: MinerU flattened sections and job titles to `##`, two jobs share a title
 PDF = """# JANE DOE
@@ -115,3 +115,22 @@ def test_strip_contact():
     assert "555-0100" not in out and "jane@example.com" not in out and "linkedin" not in out
     assert "Built the billing service" in out
 
+
+def test_resume_match_query_drops_name_and_contact():
+    out = resume_match_query(PDF)
+    assert "JANE DOE" not in out and "jane@example.com" not in out and "555-0100" not in out
+    assert "Built the billing service" in out and "Python, Go" in out
+
+
+def test_resume_match_query_drops_bold_docx_name():
+    out = resume_match_query(DOCX)
+    assert "JANE DOE" not in out
+
+
+def test_strip_contact_keeps_entry_lines_with_date_ranges_and_at_signs():
+    md = ("Backend Engineer, Acme | 2019 - 2023\n2021.06 - 2023.09\nEngineer @ Shopify\n"
+          "+1 (416) 555-0199\njane.doe@mail.com\nhttps://jane.dev")
+    out = strip_contact(md)
+    assert "Backend Engineer, Acme | 2019 - 2023" in out and "2021.06 - 2023.09" in out
+    assert "Engineer @ Shopify" in out
+    assert "555-0199" not in out and "jane.doe@mail.com" not in out and "jane.dev" not in out

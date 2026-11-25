@@ -47,7 +47,18 @@ _MD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BOLD_LINE = re.compile(r"^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$")
 # "**Job Title**   May 2025 – Present" / "**Degree** | 2021 - 2025"
 _BOLD_PREFIX = re.compile(r"^\s*\*\*(.+?)\*\*(.*)$")
-_CONTACT = re.compile(r"@|\+?\d[\d\s().-]{7,}\d|linkedin\.com|github\.com|https?://", re.IGNORECASE)
+# email / profile link / URL; "Engineer @ Shopify" is not an email
+_CONTACT = re.compile(r"\S@\S+\.\S|linkedin\.com|github\.com|https?://", re.IGNORECASE)
+_PHONE_CANDIDATE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+# "2019 - 2023", "2021.06 - 2023.09": date ranges look like phone numbers to the pattern above
+_DATE_RANGE = re.compile(r"(?:19|20)\d{2}\D.*(?:19|20)\d{2}")
+
+
+def _is_contact(line: str) -> bool:
+    if _CONTACT.search(line):
+        return True
+    return any(len(re.sub(r"\D", "", m.group())) >= 10 and not _DATE_RANGE.search(m.group())
+               for m in _PHONE_CANDIDATE.finditer(line))
 
 
 @dataclass
@@ -154,4 +165,17 @@ def chunk_resume(md: str) -> list[ResumeChunk]:
 
 def strip_contact(md: str) -> str:
     """Resume without contact details, for Resume Match queries (ADR 0001)."""
-    return "\n".join(l for l in md.splitlines() if not _CONTACT.search(l)).strip()
+    return "\n".join(l for l in md.splitlines() if not _is_contact(l)).strip()
+
+
+def resume_match_query(md: str) -> str:
+    """The Resume Match query: the whole Resume minus contact details and the candidate's
+    name (the line normalize_headings recognises as `#`). Otherwise the raw Markdown is
+    kept as is, so the query matches what the Resume Match weights were tuned on."""
+    name = next((l[2:] for l in normalize_headings(md).splitlines() if l.startswith("# ")), None)
+    lines = md.splitlines()
+    if name:
+        i = next((i for i, l in enumerate(lines) if name in l), None)
+        if i is not None:
+            del lines[i]
+    return strip_contact("\n".join(lines))

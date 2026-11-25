@@ -10,6 +10,7 @@ from db.session import engine
 from core.embedding import load_embedder_from_env
 from core.vectorstore.milvus import get_client, ensure_collections
 from core.storage import get_storage
+from core.graph import build_default_chat_graph
 from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
 from api.routes.resume import router as resume_router
@@ -35,6 +36,7 @@ async def lifespan(app: FastAPI):
     # Loaded once and shared by all requests (keep uvicorn at 1 worker).
     app.state.embedder = await asyncio.to_thread(load_embedder_from_env)
     app.state.storage = get_storage()  # MinIO; the bucket is created on first use
+    app.state.chat_graph = build_default_chat_graph()  # compiled once, shared by all requests
 
     yield
     logger.info("Shutting down.")
