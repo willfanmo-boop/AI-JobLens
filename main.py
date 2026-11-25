@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
@@ -6,6 +7,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.responses import RedirectResponse
 from db.models import Base
 from db.session import engine
+from core.embedding import load_embedder_from_env
+from core.vectorstore.milvus import get_client, ensure_collections
+from core.storage import get_storage
 from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
 from api.routes.resume import router as resume_router
@@ -21,8 +25,20 @@ async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     logger.info("Database ready.")
+
+    # Milvus and BGE-M3 are required infrastructure: fail fast if unavailable.
+    milvus = get_client()
+    await asyncio.to_thread(ensure_collections, milvus)
+    app.state.milvus = milvus
+    logger.info("Milvus ready.")
+
+    # Loaded once and shared by all requests (keep uvicorn at 1 worker).
+    app.state.embedder = await asyncio.to_thread(load_embedder_from_env)
+    app.state.storage = get_storage()  # MinIO; the bucket is created on first use
+
     yield
     logger.info("Shutting down.")
+    milvus.close()
 
 
 app = FastAPI(

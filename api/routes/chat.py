@@ -1,12 +1,13 @@
 import logging
 from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from langchain_core.messages import HumanMessage, messages_from_dict
 import json
 from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
 from core.agent import build_agent
-from db.crud import get_session, save_history, delete_session, get_all_sessions
+from core.rag.resume_indexer import owner_id
+from db.crud import get_session, save_history, delete_session, get_all_sessions, get_resume
 from db.session import get_db
 from api.deps import Identity,get_identity
 
@@ -15,7 +16,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 @router.post("", response_model=ChatResponse)
-async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db),identity = Depends(get_identity) ):
+async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = Depends(get_db),identity = Depends(get_identity) ):
 
     # Send a message to the AI Career Assistant
     session_id = request.session_id if request.session_id else str(uuid4())
@@ -43,8 +44,9 @@ async def chat(request: ChatRequest, db: AsyncSession = Depends(get_db),identity
         #         AIMessage(content="你也好！很高兴为你服务。", additional_kwargs={}, response_metadata={'token_usage': {'total_tokens': 20}, 'model_name': 'gpt-4o'}, id='run-12345')
         #     ]
         # }
-        resume_collection_name = f"Resume_{identity.user_id or identity.anon_id}"
-        agent = build_agent(resume_collection_name)
+        active = await get_resume(identity, db)
+        state = http_request.app.state
+        agent = build_agent(state.embedder, state.milvus, owner_id(identity), active.id if active else None)
         result = await agent.ainvoke({"messages": history[-10:]})
         ai_message = result["messages"][-1]
         history.append(ai_message)

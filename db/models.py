@@ -1,6 +1,6 @@
 from datetime import datetime, date
 from typing import Optional
-from sqlalchemy import String, Text, Date, Float, Boolean, DateTime, UniqueConstraint, Integer,ForeignKey
+from sqlalchemy import String, Text, Date, Float, Boolean, DateTime, UniqueConstraint, Integer, ForeignKey, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -25,6 +25,15 @@ class Job(Base):
     currency    : Mapped[Optional[str]] = mapped_column(String(10),   nullable=True)
     description : Mapped[Optional[str]] = mapped_column(Text,         nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+    # Milvus indexing state: pending -> indexed | failed. Re-set to pending when
+    # a re-scrape changes the description.
+    index_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", index=True)
+    indexed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    index_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # The text of the Job Posting's Chunk as embedded, and how its sections were found
+    chunk_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    extraction_method: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)  # rule | llm | raw
 
     __table_args__ = (UniqueConstraint("job_url", name="uq_job_url"),)
 
@@ -75,9 +84,19 @@ class Resume(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)  # 同上,暂时nullable
     anon_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
-    name: Mapped[str] = mapped_column(String(36), nullable=False)
-    content: Mapped[str] = mapped_column(Text(4294967295), nullable=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str] = mapped_column(Text(4294967295), nullable=True)  # Markdown from MinerU
     chunks: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    # One row per upload (ADR 0003). processing -> ready | failed. Exactly one ready row per
+    # Identity is the Active Resume; it only changes once a new upload is fully indexed.
+    status: Mapped[str] = mapped_column(String(16), default="processing", server_default="processing")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0", index=True)
+    file_key: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)  # Resume File in MinIO
+    content_type: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    parser: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)  # mineru-precise | mineru-agent | legacy
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 

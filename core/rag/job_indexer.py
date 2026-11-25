@@ -1,74 +1,118 @@
-import os
-import logging
+"""Incremental Job Posting indexing into Milvus.
+
+Only jobs with index_status == 'pending' are processed: Job Section extraction,
+then BGE-M3 dense + sparse embedding, then upsert into `job_postings`. A failure
+marks just that job 'failed'; the rest of the batch continues.
+Expired Job Postings (posted > 60 days ago) are removed from Milvus only; MySQL
+keeps them as market history.
+"""
 import asyncio
-import pandas as pd
-from dotenv import load_dotenv
-from langchain_openai import OpenAIEmbeddings
-from langchain_chroma import Chroma
-from langchain_core.documents import Document
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import date, datetime
 
-from db.crud import jobs_to_dataframe
+from pymilvus import MilvusClient
 
-load_dotenv()
+from core.embedding import Embedder
+from core.ingest.job_sections import compose_chunk_text, extract_job_sections
+from core.vectorstore.milvus import JOB_COLLECTION
+from db.crud import get_pending_jobs, mark_job_failed, mark_job_indexed
+from db.models import Job
+from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
-COLLECTION_NAME = "job"
+EXPIRY_DAYS = 60
+_MAX_TEXT_BYTES = 65000  # Milvus VARCHAR limit is 65535
 
 
-
-# 这边逻辑一定要改,现在这边是全量重建,每次抓取新的职位都要把所有的历史职位重新embedding一边, 导致时间成本大大增加
-async def index_jobs() -> int:
-    logger.info("Loading jobs from MySQL for indexing...")
-    df = await jobs_to_dataframe()
-
-    if df.empty:
-        logger.warning("No jobs found in MySQL to index")
-        return 0
-
-    return await asyncio.to_thread(_embed_and_store, df)
+@dataclass
+class IndexReport:
+    indexed: int = 0
+    failed: int = 0
+    methods: dict[str, int] = field(default_factory=dict)
 
 
-def _embed_and_store(df: pd.DataFrame) -> int:
-    documents = []
-    for _, row in df.iterrows():
-        page_content = (
-            f"Job Title: {row.get('title', 'Unknown')}\n"
-            f"Company: {row.get('company', 'Unknown')}\n"
-            f"Location: {row.get('location', '')}\n"
-            f"Job Type: {row.get('job_type', '')}\n"
-            f"Level: {row.get('job_level', '')}\n"
-            f"Remote: {row.get('is_remote', False)}\n"
-            f"Description: {row.get('description', '')}"
-        )
-        metadata = {
-            "title":    str(row.get("title", "")),
-            "company":  str(row.get("company", "")),
-            "url":      str(row.get("job_url", "")),
-            "location": str(row.get("location", "")),
-            "level":    str(row.get("job_level", "")),
-            "source":   str(row.get("source", "")),
-        }
-        documents.append(Document(page_content=page_content, metadata=metadata))
+def _posted_at(job: Job) -> int:
+    """Unix seconds; falls back to scrape time when the board gave no date."""
+    d = job.date_posted or (job.created_at.date() if job.created_at else date.today())
+    return int(datetime(d.year, d.month, d.day).timestamp())
 
-    logger.info(f"Embedding {len(documents)} job documents into Chroma...")
-    embedding = OpenAIEmbeddings(model="text-embedding-3-small")
 
-    # Delete existing collection and recreate for a clean re-index
-    existing = Chroma(
-        collection_name=COLLECTION_NAME,
-        embedding_function=embedding,
-        persist_directory=VECTOR_DB_PATH,
-    )
-    existing.delete_collection()
+def _fit(text: str) -> str:
+    return text.encode()[:_MAX_TEXT_BYTES].decode(errors="ignore")
 
-    Chroma.from_documents(
-        documents=documents,
-        embedding=embedding,
-        collection_name=COLLECTION_NAME,
-        persist_directory=VECTOR_DB_PATH,
-    )
-    logger.info(f"Successfully indexed {len(documents)} jobs into Chroma")
-    return len(documents)
+
+def _to_milvus_row(job: Job, text: str, embedding) -> dict:
+    return {
+        "job_id": str(job.id),
+        "dense": embedding.dense,
+        "sparse": embedding.sparse,
+        "text": _fit(text),
+        "title": (job.title or "")[:1000],
+        "company": job.company[:500] if job.company else None,
+        "location": job.location[:500] if job.location else None,
+        "level": job.job_level,
+        "is_remote": job.is_remote,
+        "source": job.source,
+        "posted_at": _posted_at(job),
+    }
+
+
+async def index_pending_jobs(
+    embedder: Embedder,
+    milvus: MilvusClient,
+    batch_size: int = 32,
+    llm_concurrency: int = 4,
+    collection: str = JOB_COLLECTION,
+) -> IndexReport:
+    report = IndexReport()
+    sem = asyncio.Semaphore(llm_concurrency)
+
+    async def extract(job: Job):
+        async with sem:
+            return await extract_job_sections(job.description)
+
+    while True:
+        async with AsyncSessionLocal() as db:
+            jobs = await get_pending_jobs(db, batch_size)
+            if not jobs:
+                break
+
+            extractions = await asyncio.gather(*(extract(j) for j in jobs), return_exceptions=True)
+            ready: list[tuple[Job, str, str]] = []
+            for job, ext in zip(jobs, extractions):
+                if isinstance(ext, BaseException):
+                    await mark_job_failed(db, job.id, f"extraction: {ext!r}")
+                    report.failed += 1
+                    continue
+                ready.append((job, compose_chunk_text(job.title, job.company, ext), ext.method))
+
+            if ready:
+                try:
+                    embeddings = await asyncio.to_thread(embedder.embed, [t for _, t, _ in ready])
+                    rows = [_to_milvus_row(j, t, e) for (j, t, _), e in zip(ready, embeddings)]
+                    await asyncio.to_thread(milvus.upsert, collection, rows)
+                except Exception as e:
+                    logger.exception("Embedding/upsert failed for a batch of %d jobs", len(ready))
+                    for job, _, _ in ready:
+                        await mark_job_failed(db, job.id, f"embed/upsert: {e!r}")
+                    report.failed += len(ready)
+                else:
+                    for job, text, method in ready:
+                        await mark_job_indexed(db, job.id, text, method)
+                        report.methods[method] = report.methods.get(method, 0) + 1
+                    report.indexed += len(ready)
+            await db.commit()
+            logger.info("Indexed batch: %s", report)
+
+    return report
+
+
+def delete_expired_jobs(milvus: MilvusClient, days: int = EXPIRY_DAYS, collection: str = JOB_COLLECTION) -> int:
+    cutoff = int(time.time()) - days * 86400
+    res = milvus.delete(collection, filter="posted_at < {cutoff}", filter_params={"cutoff": cutoff})
+    count = res.get("delete_count", 0) if isinstance(res, dict) else 0
+    logger.info("Removed %d Expired Job Postings (> %d days) from Milvus", count, days)
+    return count

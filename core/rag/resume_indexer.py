@@ -1,80 +1,123 @@
-import os
-import logging
-from dotenv import load_dotenv
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_openai import ChatOpenAI,OpenAIEmbeddings
-from langchain_chroma import Chroma
-from langchain_core.vectorstores import VectorStore
-from langchain_text_splitters import MarkdownHeaderTextSplitter
-from api.deps import Identity
+"""Resume ingestion: Resume File -> MinerU Markdown -> Chunks -> BGE-M3 -> Milvus.
 
-load_dotenv()
+Runs as a FastAPI background task after /resume/upload returned (status=processing).
+Order matters (ADR 0003): the new Chunks are written first, then the Active Resume
+is swapped in MySQL, and only then are the old Resume's Chunks, row and file deleted.
+Until the swap, chat keeps reading the old Active Resume; if anything fails the new
+upload is marked failed and the old one stays active.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from pymilvus import MilvusClient
+
+from api.deps import Identity
+from core.embedding import Embedder
+from core.ingest.mineru_client import MinerUClient, MinerUError
+from core.ingest.resume_markdown import ResumeChunk, chunk_resume
+from core.storage import FileStore
+from core.vectorstore.milvus import RESUME_COLLECTION, SearchHit, hybrid_search
+from db.crud import ResumeRef, activate_resume, delete_resume_rows, mark_resume_failed
+from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
-_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-VECTOR_DB_PATH = os.path.join(_BASE_DIR, "vector_db")
-
-chat_model = ChatOpenAI(model="gpt-4o-mini", temperature=0)
-SYSTEM_PROMPT = SystemMessage(content=(
-    "You are a resume formatting assistant. You will be given raw plain text extracted from a "
-    "candidate's resume via a text-extraction library, which often loses the original layout "
-    "(broken lines, missing section breaks, inconsistent spacing). Your ONLY job is to reorganize "
-    "this text into a clean, well-structured Markdown document — you are formatting, not writing.\n\n"
-    "Strict rules:\n"
-    "1. Do NOT add, remove, rewrite, summarize, paraphrase, translate, correct, or infer any information. "
-    "Every word, number, date, name, and detail from the input must appear in the output exactly as written.\n"
-    "2. Do NOT fix typos, grammar, or the candidate's original phrasing — only reorganize structure.\n"
-    "3. Do NOT invent section headers, bullet points, or content that is not clearly present in the input.\n"
-    "4. Use Markdown headers (`#`, `##`, `###`) to reflect the natural hierarchy of the resume — e.g. "
-    "top-level sections such as Summary, Experience, Education, Skills, Projects, Certifications, and "
-    "nested sub-entries within a section such as each job title/company, each degree, each project. "
-    "Choose the heading levels that best match the source's own structure; they don't need to map to "
-    "any fixed scheme.\n"
-    "5. Preserve bullet points as Markdown bullets (`- `) with their original wording untouched.\n"
-    "6. If the raw text's structure is ambiguous due to extraction artifacts, infer the most reasonable "
-    "section boundaries from context, but never alter the underlying content itself.\n"
-    "7. Output ONLY the resulting Markdown document. No explanations, no commentary, no code fences, "
-    "no preamble, no text before or after the Markdown."
-))
+_MAX_TEXT_BYTES = 65000
+_MAX_HEADING = 500
 
 
-def index_resume(text: str,identity:Identity) -> int:
-    embedding = OpenAIEmbeddings(model="text-embedding-3-small")
-    collection_name = f"Resume_{identity.user_id or identity.anon_id}"
+def owner_id(identity: Identity) -> str:
+    """Milvus partition key value of an Identity."""
+    return f"u:{identity.user_id}" if identity.user_id is not None else f"a:{identity.anon_id}"
 
-    # 现阶段是只能上传一份简历,如果上传新的简历就直接覆盖老的简历
-    # 这部分以后要修改,支持用户最多上传3份简历
-    existing = Chroma(
-        collection_name=collection_name,
-        embedding_function=embedding,
-        persist_directory=VECTOR_DB_PATH,
-    )
-    try: 
-        existing.delete_collection()
+
+def chunk_text(c: ResumeChunk) -> str:
+    """Stored and embedded text. The splitter only keeps the heading lines that open a
+    chunk, so the second job under "## Work Experience" would not say which section it
+    is in; prepend the section heading when it is missing."""
+    body = c.text
+    if c.h2 and not body.startswith("## "):
+        body = f"## {c.h2}\n{body}"
+    return body.encode()[:_MAX_TEXT_BYTES].decode(errors="ignore")
+
+
+def index_resume_chunks(embedder: Embedder, milvus: MilvusClient, owner: str, resume_id: str,
+                        chunks: list[ResumeChunk], collection: str = RESUME_COLLECTION) -> int:
+    texts = [chunk_text(c) for c in chunks]
+    rows = [{
+        "owner_id": owner, "resume_id": resume_id,
+        "h1": (c.h1 or None) and c.h1[:_MAX_HEADING], "h2": (c.h2 or None) and c.h2[:_MAX_HEADING],
+        "h3": (c.h3 or None) and c.h3[:_MAX_HEADING],
+        "text": t, "dense": e.dense, "sparse": e.sparse,
+    } for c, t, e in zip(chunks, texts, embedder.embed(texts))]
+    if rows:
+        milvus.insert(collection, rows)
+    return len(rows)
+
+
+def delete_resume_chunks(milvus: MilvusClient, owner: str, resume_ids: list[str],
+                         collection: str = RESUME_COLLECTION) -> None:
+    if resume_ids:
+        milvus.delete(collection, filter="owner_id == {owner} and resume_id in {ids}",
+                      filter_params={"owner": owner, "ids": resume_ids})
+
+
+def search_resume(embedder: Embedder, milvus: MilvusClient, owner: str, resume_id: str, query: str,
+                  weights: tuple[float, float], k: int, collection: str = RESUME_COLLECTION) -> list[SearchHit]:
+    [q] = embedder.embed([query])
+    return hybrid_search(milvus, collection, q, weights, limit=k, output_fields=["h2", "h3", "text"],
+                         filter="owner_id == {owner} and resume_id == {rid}",
+                         filter_params={"owner": owner, "rid": resume_id})
+
+
+async def process_resume(resume_id: str, owner: str, filename: str, content: bytes, *,
+                         embedder: Embedder, milvus: MilvusClient, storage: FileStore,
+                         parser: MinerUClient | None = None) -> None:
+    """Background task. Never raises: failures end up in resumes.status / resumes.error."""
+    parser = parser or MinerUClient()
+    inserted = False
+    try:
+        result = await parser.parse(filename, content)
+        chunks = chunk_resume(result.markdown)
+        if not chunks:
+            raise MinerUError("no text could be extracted from the resume")
+        n = await asyncio.to_thread(index_resume_chunks, embedder, milvus, owner, resume_id, chunks)
+        inserted = True
+        async with AsyncSessionLocal() as db:
+            old = await activate_resume(db, resume_id, result.markdown, n, f"mineru-{result.endpoint}")
+        logger.info("resume %s ready: %d chunks via MinerU %s in %.1fs", resume_id, n, result.endpoint,
+                    result.seconds)
+    except Exception as e:
+        msg = str(e) if isinstance(e, MinerUError) else "processing failed, please try again"
+        logger.exception("resume %s failed", resume_id)
+        if inserted:
+            await asyncio.to_thread(delete_resume_chunks, milvus, owner, [resume_id])
+        async with AsyncSessionLocal() as db:
+            file_key = await mark_resume_failed(db, resume_id, msg)
+        if file_key:
+            try:
+                await asyncio.to_thread(storage.delete, file_key)
+            except Exception:
+                logger.exception("could not delete file of failed resume %s", resume_id)
+        return
+    await cleanup_resumes(old_resumes=old, owner=owner, milvus=milvus, storage=storage)
+
+
+async def cleanup_resumes(old_resumes: list[ResumeRef], owner: str, milvus: MilvusClient,
+                          storage: FileStore) -> None:
+    """Delete replaced Resumes everywhere. A failure here leaves orphans but never
+    touches the new Active Resume, so it is logged rather than surfaced."""
+    if not old_resumes:
+        return
+    ids = [r.id for r in old_resumes]
+    try:
+        await asyncio.to_thread(delete_resume_chunks, milvus, owner, ids)
+        for r in old_resumes:
+            if r.file_key:
+                await asyncio.to_thread(storage.delete, r.file_key)
+        async with AsyncSessionLocal() as db:
+            await delete_resume_rows(db, ids)
     except Exception:
-        pass
-    
-    splitter = MarkdownHeaderTextSplitter(
-        headers_to_split_on=[("#", "H1"), ("##", "H2"), ("###", "H3")],
-        return_each_line=False,
-        strip_headers=False,
-    )
-    docs = splitter.split_text(text)
-
-    if not docs:
-        logger.warning("Resume produced no chunks after splitting")
-        return 0
-
-    Chroma.from_documents(
-        documents=docs,
-        embedding=embedding,
-        collection_name=collection_name,
-        persist_directory=VECTOR_DB_PATH,
-    )
-    logger.info(f"Indexed {len(docs)} resume chunks into Chroma")
-    return len(docs)
-
-async def text_processer(text: str) -> str:
-    response = await chat_model.ainvoke([SYSTEM_PROMPT, HumanMessage(content=text)])
-    return response.content
+        logger.exception("cleanup of replaced resumes %s failed", ids)

@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.schemas import JobFetchRequest, JobFetchResponse, JobListResponse, JobRecord
@@ -12,10 +12,13 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 @router.post("/fetch", response_model=JobFetchResponse)
-async def fetch_jobs(request: JobFetchRequest):
-    """Trigger JobSpy scrape → save to MySQL → re-index into Chroma."""
+async def fetch_jobs(request: JobFetchRequest, http_request: Request):
+    """Trigger JobSpy scrape → save to MySQL → incrementally index into Milvus."""
+    state = http_request.app.state
     try:
-        inserted = await fetch_and_store_jobs(
+        inserted, report = await fetch_and_store_jobs(
+            embedder=state.embedder,
+            milvus=state.milvus,
             search_term=request.search_term,
             location=request.location,
             site_names=request.site_names,
@@ -24,7 +27,10 @@ async def fetch_jobs(request: JobFetchRequest):
         )
         return JobFetchResponse(
             inserted=inserted,
-            message=f"Fetched and indexed {inserted} new jobs successfully.",
+            message=(
+                f"Fetched {inserted} new jobs; indexed {report.indexed if report else 0}, "
+                f"failed {report.failed if report else 0}."
+            ),
         )
     except Exception as e:
         logger.error(f"Job fetch failed: {e}")

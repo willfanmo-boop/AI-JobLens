@@ -27,4 +27,18 @@ dependencies = [
     "greenlet>=3.5.5",
     "argon2-cffi>=25.1.0",
     "pyjwt>=2.13.0",
+    "pymilvus>=2.6.17,<2.7",
+    "flagembedding==1.4.2",
+    "httpx>=0.28.1",
+    "pyyaml>=6.0.3",
+    "numpy>=2",
+    "minio>=7.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+eval = [
+    "ragas>=0.4.3",
 ]

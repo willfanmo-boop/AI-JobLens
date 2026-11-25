@@ -1,0 +1,26 @@
+# Hybrid search settings per Intent (see GLOSSARY.md).
+# dense / sparse are WeightedRanker weights; k is how many results reach the LLM.
+#
+# Values not marked as tuned are UNVALIDATED guesses. Phase 1 (Job Search) and
+# Phase 2 (Resume Match) tune them against the Evaluation Set; record the
+# evidence in eval/RESULTS.md when changing them.
+
+# Tuned 2026-11-03 on the Job Search Evaluation Set (eval/RESULTS.md): 0.6/0.4 had the
+# best MRR, but 0.4/0.6–0.6/0.4 are statistically indistinguishable on 50 queries.
+job_search:
+  dense: 0.6
+  sparse: 0.4
+  k: 5
+
+# Checked 2026-11-16 on 10 Synthetic Resumes (eval/RESULTS.md): whole-resume queries favour
+# dense (dense-only nDCG@10 0.648, 0.7/0.3 0.622, sparse-only 0.497), but every config from
+# 0.6/0.4 to dense-only is within noise. Kept 0.7/0.3, the best hybrid setting.
+resume_match:
+  dense: 0.7
+  sparse: 0.3
+  k: 10
+
+resume_lookup:
+  dense: 0.7
+  sparse: 0.3
+  k: 3

@@ -31,3 +31,5 @@ vector_db/
 *.swp
 *.swo
 
+
+eval/.ragas_cache/

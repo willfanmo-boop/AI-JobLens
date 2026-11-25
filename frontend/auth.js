@@ -80,8 +80,9 @@
  * 之后所有请求都带 `X-Anon-Id: <anon_id>`,让游客的聊天记录/简历能够互相隔离、
  * 刷新页面/关闭重开也不丢(直到清缓存或换设备)。
  *
- * 登录/注册不做游客数据认领(已决定砍掉这部分):游客期间的 session/resume
- * 仍然挂在 anon_id 下,登录后不会自动过户到 user_id,游客历史在登录后不可见。
+ * 登录/注册时会带上 X-Anon-Id,后端做 Identity Merge(见 GLOSSARY.md):
+ * 游客的聊天记录转到账号下;账号还没有简历时,游客的 Active Resume 也转过去,
+ * 账号已有简历则以账号原有的为准,游客的简历被删除。
  * ==========================================================================*/
 (function () {
   const STORAGE_KEY = 'joblens.auth.v1';   // localStorage: { access_token, user, saved_at }
@@ -146,8 +147,10 @@
 
   const api = {
     checkEmail: (base, email) => request(base, '/auth/check-email', { method: 'POST', body: { email } }),
-    login: (base, email, password) => request(base, '/auth/login', { method: 'POST', body: { email, password } }),
-    register: (base, email, password, name) => request(base, '/auth/register', { method: 'POST', body: { email, password, name: name || null } }),
+    // auth: true -> still logged out here, so this sends X-Anon-Id and the backend merges the
+    // visitor's chats and resume into the account (Identity Merge)
+    login: (base, email, password) => request(base, '/auth/login', { method: 'POST', body: { email, password }, auth: true }),
+    register: (base, email, password, name) => request(base, '/auth/register', { method: 'POST', body: { email, password, name: name || null }, auth: true }),
     me: (base) => request(base, '/auth/me', { auth: true }),
     logout: (base) => request(base, '/auth/logout', { method: 'POST', auth: true }),
   };
