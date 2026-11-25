@@ -5,6 +5,5 @@ __pycache__/
 .claude/
 .DS_Store
 *env/
-vector_db/
 docs/
 .env

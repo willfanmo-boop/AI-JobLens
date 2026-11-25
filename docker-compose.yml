@@ -16,6 +16,7 @@ services:
     environment:
       MYSQL_URL: mysql+asyncmy://root:${MYSQL_ROOT_PASSWORD}@db/${MYSQL_DATABASE}
       MILVUS_URI: http://milvus:19530
+      MINIO_ENDPOINT: minio:9000
     depends_on:
       db:
         condition: service_healthy
@@ -54,7 +55,7 @@ services:
     volumes:
       - etcd_data:/etcd
 
-  # Object storage for Milvus. Phase 2 also stores Resume Files here
+  # Object storage for Milvus, and for Resume Files
   # (bucket `resume-files`, created by the app on first use).
   minio:
     image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z

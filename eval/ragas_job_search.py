@@ -67,6 +67,7 @@ from ragas.metrics.collections import (  # noqa: E402
 )
 
 from core.vectorstore.milvus import get_client  # noqa: E402
+from eval.baselines.chroma_topk import CONFIG_LABEL as BASELINE  # noqa: E402
 from eval.run_job_search import GRID, SNAPSHOT_COLLECTION  # noqa: E402
 
 RUNS = DATA_DIR / "job_search_runs.json"
@@ -75,7 +76,7 @@ ANSWER_CACHE = CACHE_DIR / "answers.json"
 K = 5
 GEN_MODEL = "gpt-4o-mini"
 DEFAULT_CONFIGS = [
-    "baseline (OpenAI + Chroma top-k)",
+    BASELINE,
     "dense only",
     "sparse only",
     *(f"hybrid {d}/{s}" for d, s in GRID),

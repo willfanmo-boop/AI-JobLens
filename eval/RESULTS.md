@@ -47,7 +47,7 @@ baseline 的耗时包含调用 OpenAI embedding API 的网络往返，BGE-M3 是
 ### 复现
 
 ```
-uv run python -m eval.run_job_search              # 在冻结快照上运行（baseline 需要旧的 vector_db/）
+uv run python -m eval.run_job_search              # 在冻结快照上运行（baseline 回放冻结的排序，见 eval/baselines/README.md）
 uv run python -m eval.run_job_search --no-baseline
 uv run python -m eval.run_job_search --build-raw  # 重建"不去噪"的对照 collection
 ```
@@ -121,7 +121,7 @@ uv run python -m eval.ragas_job_search --limit 2   # 冒烟测试
 uv run python -m eval.ragas_job_search --metrics faithfulness answer_correctness --configs "hybrid 0.6/0.4"
 ```
 
-注：重跑 `run_job_search` 时，baseline 的 Hit@10 从 0.58 变成了 0.60，原因是 OpenAI embedding 有轻微的不确定性。表格里保留的是首次运行的数字。
+注：重跑 `run_job_search` 时，baseline 的 Hit@10 从 0.58 变成了 0.60，原因是 OpenAI embedding 有轻微的不确定性。表格里保留的是首次运行的数字。Phase 4 删除 Chroma 时冻结的是重跑那次的排序（Hit@10 0.60，MRR@10 0.441），所以之后再跑 `run_job_search`，基线显示的都是这组数字（见 `eval/baselines/README.md`）。
 
 ## 简历解析验证（Phase 2.3，2026-11-16）
 

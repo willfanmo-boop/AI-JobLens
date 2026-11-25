@@ -22,7 +22,6 @@ ENV/
 # Project specific data and storage
 data/
 docs/
-vector_db/
 .claude/
 
 # IDEs and Editors

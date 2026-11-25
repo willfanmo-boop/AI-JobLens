@@ -7,6 +7,7 @@ Metrics are deterministic (no LLM judge). Each query has one relevant job
 
 Configurations:
   baseline      old pipeline: OpenAI embedding + Chroma top-k over full descriptions
+                (replayed from rankings frozen before Phase 4 deleted Chroma)
   dense / sparse   one BGE-M3 leg only, over denoised Chunks (frozen eval_job_postings snapshot)
   hybrid d/s       WeightedRanker with dense weight d, sparse weight s
   raw-hybrid       best hybrid weights over FULL descriptions (ablation: does denoising help?)
@@ -27,6 +28,7 @@ Configurations:
 #
 # 【参与对比的配置】
 #   baseline     老方案：OpenAI 向量 + Chroma top-k，对完整描述检索（对照组）
+#                Phase 4 删除 Chroma 后不能再实际运行，改为回放冻结的排序结果
 #   dense only   只用 BGE-M3 的稠密向量（语义相似）检索去噪后的 Chunk
 #   sparse only  只用 BGE-M3 的稀疏向量（类似关键词匹配）检索
 #   hybrid d/s   稠密 + 稀疏混合检索，用 WeightedRanker 按权重 d/s 融合分数
@@ -53,6 +55,7 @@ from core.vectorstore.milvus import (
     get_client,
     hybrid_search,
 )
+from eval.baselines import chroma_topk
 from eval.common import DATA_DIR, JOB_SEARCH_SET, RESULTS_MD, load_jobs, read_jsonl
 
 # 消融实验用的 Milvus 集合名：里面存的是「未去噪」的完整职位描述
@@ -170,12 +173,9 @@ def main(build_raw: bool, baseline: bool, snapshot: bool) -> None:
     # systems：配置名 -> 检索函数（输入一条查询 dict，输出排序后的职位 id 列表）
     systems: dict[str, callable] = {}
     if baseline:
-        from eval.baselines.chroma_topk import ChromaBaseline
-
-        df = load_jobs()
-        # 构造 job_url -> 数据库 id 的映射，供老 Chroma 库把结果转成 id
-        chroma = ChromaBaseline(dict(zip(df.job_url, df.id.astype(int))))
-        systems["baseline (OpenAI + Chroma top-k)"] = lambda q: chroma.search(q["query"], K)
+        # 老方案已经不能实际运行，按 qid 回放冻结的排序结果（ms/query 只反映读字典的耗时）
+        frozen = chroma_topk.FrozenBaseline()
+        systems[chroma_topk.CONFIG_LABEL] = lambda q: frozen.search(q["qid"])
     systems["dense only"] = lambda q: _single_leg(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], "dense", K)
     systems["sparse only"] = lambda q: _single_leg(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], "sparse", K)
     for w in GRID:
@@ -200,7 +200,9 @@ def main(build_raw: bool, baseline: bool, snapshot: bool) -> None:
             per_query.setdefault(q["qid"], {})[name] = ranked
         n = len(queries)
         # 累加值除以查询数得到平均值；耗时换算成“每条查询多少毫秒”
-        results[name] = (hits5 / n, hits10 / n, mrr / n, (time.perf_counter() - t0) / n * 1000)
+        ms = (time.perf_counter() - t0) / n * 1000
+        # 回放的基线没有真实检索耗时，记为 NaN（历史耗时见 eval/RESULTS.md）
+        results[name] = (hits5 / n, hits10 / n, mrr / n, float("nan") if name == chroma_topk.CONFIG_LABEL else ms)
 
     # ---- 5. 消融实验：最佳混合权重 + 未去噪数据 -----------------------------------
     # 在所有 hybrid 配置里选 MRR（results[k][2]）最高的那个
@@ -240,7 +242,7 @@ def main(build_raw: bool, baseline: bool, snapshot: bool) -> None:
 if __name__ == "__main__":
     # 命令行参数：
     #   --build-raw    （重新）构建未去噪的消融实验集合（要跑 embedding，比较慢）
-    #   --no-baseline  跳过老的 Chroma 基线（vector_db/ 被删除后必须加）
+    #   --no-baseline  不回放老的 Chroma 基线
     #   --snapshot     重新复制线上集合到评测快照（只在重新生成评测集时使用）
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-raw", action="store_true", help="(re)build the no-denoising ablation collection")

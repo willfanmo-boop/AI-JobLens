@@ -1,41 +1,50 @@
 # AI Job Lens
 
-An AI-powered job search assistant. Scrapes job listings, indexes them (and your resume) into a vector store, and lets you chat with an agent that can answer questions and recommend jobs using RAG.
+An AI-powered job search assistant. Scrapes job listings, indexes them (and your resume) into Milvus with hybrid dense + sparse search, and lets you chat with an assistant that searches jobs, finds the ones that fit your resume and answers job-market questions.
 
 ## Features
 
-- **Job scraping** — fetch listings from job boards via [JobSpy](https://github.com/speedyapply/JobSpy) and store them in MySQL
+- **Job scraping** — fetch listings from job boards via [JobSpy](https://github.com/speedyapply/JobSpy) into MySQL, then index only new or changed postings into Milvus
 - **Multi-user accounts** — email/password registration and login (JWT), or use the app anonymously as a guest
-- **Resume parsing** — upload a PDF/DOCX resume, extract and chunk it for retrieval; each user's (or guest's) resume is indexed and retrieved in isolation
-- **RAG-powered chat** — LangChain/LangGraph agent (Chroma vector store) with persistent, per-user chat history
-- **REST API** — FastAPI backend with a lightweight static frontend
+- **Resume ingestion** — upload a PDF/DOCX resume; it is parsed to Markdown by [MinerU](https://mineru.net) in the background, chunked and indexed. The previous resume keeps serving chat until the new one is ready
+- **Intent-routed chat** — an explicit LangGraph `StateGraph` classifies each message as job search, resume match, resume lookup or market analysis and runs a fixed retrieval path for it; chat history is persisted per user
+- **Hybrid retrieval** — BGE-M3 dense + sparse vectors in Milvus, fused with per-intent weights chosen on evaluation sets (`eval/RESULTS.md`)
+- **Market statistics** — counts, top skills, salary and trend questions are answered by deterministic pandas functions; the LLM only picks the operation
 
-> **Note**: Guest data (chat history, resume) is tied to a browser-local anonymous ID and is **not** migrated into your account when you register or log in — it's kept isolated by design, not merged.
+> **Note**: When a guest registers or logs in, their chat history and active resume move to the account. If the account already has an active resume, the account's resume is kept and the guest's is discarded.
 
 ## Tech Stack
 
 - **Backend**: FastAPI, LangChain, LangGraph, OpenAI
-- **Storage**: MySQL (SQLAlchemy, async), ChromaDB (vector store)
+- **Retrieval**: Milvus 2.6 (hybrid search), BGE-M3 embeddings (FlagEmbedding, Apple MPS)
+- **Storage**: MySQL (SQLAlchemy, async), MinIO (resume files)
+- **Resume parsing**: MinerU cloud API
 - **Frontend**: Static HTML/JS (`frontend/`)
-- **Deployment**: Docker / Docker Compose
+- **Tooling**: uv, Docker Compose
 
 ## Project Structure
 
 ```
 api/         # FastAPI routes & request/response schemas
-core/        # Agent, job fetcher, RAG indexers (resume/job)
+core/        # graph/ (chat StateGraph), ingest/ (job sections, MinerU, resume chunking),
+             # rag/ (job & resume indexers), market/ (statistics), vectorstore/ (Milvus)
 db/          # SQLAlchemy models, session, CRUD
+config/      # retrieval.yaml: hybrid weights and top-k per intent
+eval/        # evaluation sets, scripts and RESULTS.md
+scripts/     # smoke test, manual indexing, one-off migrations
 frontend/    # Static chat/jobs/resume UI
-vector_db/   # Chroma persistence (gitignored)
 main.py      # App entrypoint
 ```
 
 ## Getting Started
 
+Storage runs in Docker; the FastAPI app (and the BGE-M3 model) runs on the host, because Docker on macOS cannot use the Apple GPU.
+
 ### Prerequisites
 
-- Python 3.11+
-- MySQL
+- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
+- Docker
+- MySQL (running on the host)
 - OpenAI API key
 
 ### Setup
@@ -43,31 +52,37 @@ main.py      # App entrypoint
 ```bash
 git clone <repo-url>
 cd my_project
-pip install -r requirements.txt
+cp .env.example .env     # fill in OPENAI_API_KEY, MYSQL_URL, JWT_SECRET
+uv sync
 ```
 
-Create a `.env` file:
-
-```env
-OPENAI_API_KEY=your_key_here
-MYSQL_URL=mysql+asyncmy://user:password@localhost/dbname
-MYSQL_ROOT_PASSWORD=your_password
-MYSQL_DATABASE=your_db
-JWT_SECRET=your_jwt_secret_here
-```
+`MINERU_API_TOKEN` is optional: without it, resumes go through MinerU's token-free API (rate-limited, files up to 10 MB / 20 pages).
 
 ### Run
 
 ```bash
-uvicorn main:app --reload
+docker compose up -d                 # etcd + MinIO + Milvus
+uv run uvicorn main:app --reload     # keep a single worker: BGE-M3 is loaded once per process
 ```
 
-Visit `http://localhost:8000` (redirects to the chat UI). API docs at `http://localhost:8000/docs`.
+On startup the app creates the MySQL tables and Milvus collections if missing and loads BGE-M3. Visit `http://localhost:8000` (redirects to the chat UI). API docs at `http://localhost:8000/docs`.
 
-### Run with Docker
+To check Milvus and the embedder on their own: `uv run python scripts/smoke_milvus.py`.
+
+### Run everything in Docker
 
 ```bash
-docker compose up --build
+docker compose --profile app up -d --build
+```
+
+This also starts MySQL and the app in containers. BGE-M3 then runs on CPU.
+
+### Tests and evaluation
+
+```bash
+uv run pytest                              # unit tests, no services needed
+uv sync --group eval                       # extra deps for eval/ (ragas, PDF/DOCX rendering)
+uv run python -m eval.run_job_search       # needs Milvus running
 ```
 
 ## API Overview
@@ -86,8 +101,8 @@ Most endpoints require an identity: either `Authorization: Bearer <token>` (logg
 | `/chat/sessions` | DELETE | Clear all sessions for the current identity |
 | `/chat/{session_id}/history` | GET | Get session history |
 | `/chat/{session_id}` | DELETE | Clear a session |
-| `/jobs/fetch` | POST | Scrape and index jobs |
+| `/jobs/fetch` | POST | Scrape jobs and index new or changed ones |
 | `/jobs` | GET | List jobs (paginated, filterable) |
-| `/resume/upload` | POST | Upload and index a resume for the current identity |
-| `/resume/status` | GET | Get indexed resume status for the current identity |
+| `/resume/upload` | POST | Upload a resume; processed in the background (returns 202) |
+| `/resume/status` | GET | Latest upload status and the resume chat is currently using |
 
