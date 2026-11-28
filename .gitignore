@@ -22,7 +22,6 @@ ENV/
 # Project specific data and storage
 data/
 docs/
-vector_db/
 .claude/
 
 # IDEs and Editors
@@ -31,3 +30,10 @@ vector_db/
 *.swp
 *.swo
 
+
+eval/.ragas_cache/
+
+# Generated / local agent tooling
+graphify-out/
+.agents/
+skills-lock.json

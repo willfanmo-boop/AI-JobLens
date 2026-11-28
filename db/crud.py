@@ -2,23 +2,72 @@ import pandas as pd
 from langchain_core.messages import message_to_dict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.dialects.mysql import insert as mysql_insert
-from sqlalchemy import select, func
+from datetime import datetime
+from sqlalchemy import select, func, case, update, delete
 import json
 from db.models import Job, Session, Resume, User
 from db.session import AsyncSessionLocal
 from langchain_core.messages import messages_to_dict
 from uuid import uuid4
+from dataclasses import dataclass
 from api.deps import Identity
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
+_UPSERT_FIELDS = (
+    "source", "title", "company", "location", "is_remote", "job_type", "job_level",
+    "date_posted", "min_amount", "max_amount", "currency", "description",
+)
+
+
 async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> int:
+    """Insert new Job Postings and refresh existing ones (matched by job_url).
+
+    A posting whose description changed goes back to index_status='pending' so
+    the indexer re-embeds it. Returns the number of newly inserted postings.
+    """
     if not job_dicts:
         return 0
-    rows = [_to_row(j) for j in job_dicts if j.get("job_url")]
+    rows = list({r["job_url"]: r for r in (_to_row(j) for j in job_dicts if j.get("job_url"))}.values())
     if not rows:
         return 0
-    stmt = mysql_insert(Job).values(rows).prefix_with("IGNORE")
-    result = await db.execute(stmt)
+    urls = [r["job_url"] for r in rows]
+    existing = set((await db.execute(select(Job.job_url).where(Job.job_url.in_(urls)))).scalars())
+
+    stmt = mysql_insert(Job).values(rows)
+    # Ordered: MySQL evaluates assignments left to right, so index_status must
+    # compare against the OLD description before description is overwritten.
+    stmt = stmt.on_duplicate_key_update([
+        ("index_status", case(
+            (Job.description.is_not_distinct_from(stmt.inserted.description), Job.index_status),
+            else_="pending",
+        )),
+        *[(f, stmt.inserted[f]) for f in _UPSERT_FIELDS],
+    ])
+    await db.execute(stmt)
+    await db.commit()
+    return len(rows) - len(existing)
+
+
+async def get_pending_jobs(db: AsyncSession, limit: int) -> list[Job]:
+    stmt = select(Job).where(Job.index_status == "pending").order_by(Job.id).limit(limit)
+    return list((await db.execute(stmt)).scalars().all())
+
+
+async def mark_job_indexed(db: AsyncSession, job_id: int, chunk_text: str, method: str) -> None:
+    await db.execute(update(Job).where(Job.id == job_id).values(
+        index_status="indexed", indexed_at=datetime.now(), index_error=None,
+        chunk_text=chunk_text, extraction_method=method,
+    ))
+
+
+async def mark_job_failed(db: AsyncSession, job_id: int, error: str) -> None:
+    await db.execute(update(Job).where(Job.id == job_id).values(
+        index_status="failed", index_error=error[:2000],
+    ))
+
+
+async def reset_jobs_to_pending(db: AsyncSession, statuses: tuple[str, ...] = ("failed",)) -> int:
+    result = await db.execute(update(Job).where(Job.index_status.in_(statuses)).values(index_status="pending"))
     await db.commit()
     return result.rowcount
 
@@ -66,6 +115,8 @@ def _apply_filters(stmt, search, is_remote, job_type, job_level):
 
 
 async def jobs_to_dataframe() -> pd.DataFrame:
+    # Pandas 市场分析 Agent 使用 DataFrame 作为统一输入；
+    # 这里负责把数据库中的 Job ORM 对象转换成分析表，不在此处做统计。
     async with AsyncSessionLocal() as session:
         result = await session.execute(select(Job))
         jobs = result.scalars().all()
@@ -165,31 +216,84 @@ async def delete_session(session_id: str, db: AsyncSession, identity: Identity |
     return True
 
 # ── resume  ──────────────────────────────────────────────────────────────────────
-async def save_resume(identity: Identity,fileName: str, mdText: str,chunks: int,db: AsyncSession):
-    existing = await get_resume(identity, db)
-    if existing:
-        existing.name = fileName
-        existing.content = mdText
-        existing.chunks = chunks
-    else:
-        db.add(Resume(
-            id=str(uuid4()),
-            user_id=identity.user_id,
-            anon_id=identity.anon_id,
-            name=fileName,
-            content=mdText,
-            chunks=chunks,
-        ))
+def _resume_owner(identity: Identity):
+    return Resume.anon_id == identity.anon_id if identity.anon_id else Resume.user_id == identity.user_id
+
+
+async def create_resume(db: AsyncSession, identity: Identity, resume_id: str, name: str,
+                        content_type: str | None, file_key: str | None) -> Resume:
+    """A new upload starts as processing and NOT active: the Active Resume only
+    changes once this one is fully indexed (activate_resume)."""
+    resume = Resume(id=resume_id, user_id=identity.user_id, anon_id=identity.anon_id, name=name[:255],
+                    content_type=content_type, file_key=file_key, status="processing", is_active=False,
+                    chunks=0)
+    db.add(resume)
     await db.commit()
-    
-    
+    return resume
+
+
 async def get_resume(identity: Identity, db: AsyncSession) -> Resume | None:
-    if identity.anon_id:
-        stmt = select(Resume).where(Resume.anon_id == identity.anon_id)
-    else:
-        stmt = select(Resume).where(Resume.user_id == identity.user_id)
-    result = await db.execute(stmt)
-    return result.scalars().one_or_none()
+    """The Active Resume of an Identity."""
+    stmt = select(Resume).where(_resume_owner(identity), Resume.is_active.is_(True))
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def get_latest_resume(identity: Identity, db: AsyncSession) -> Resume | None:
+    """The most recent upload, whatever its status (for /resume/status)."""
+    stmt = select(Resume).where(_resume_owner(identity)).order_by(Resume.created_at.desc()).limit(1)
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def get_resumes(identity: Identity, db: AsyncSession) -> list[Resume]:
+    return list((await db.execute(select(Resume).where(_resume_owner(identity)))).scalars())
+
+
+async def get_resume_by_id(db: AsyncSession, resume_id: str) -> Resume | None:
+    return await db.get(Resume, resume_id)
+
+
+async def mark_resume_failed(db: AsyncSession, resume_id: str, error: str) -> str | None:
+    """Returns the failed upload's file_key; the caller deletes the file (the row stays so
+    the user sees why it failed) and it is not kept around as personal data."""
+    file_key = (await db.execute(select(Resume.file_key).where(Resume.id == resume_id))).scalar_one_or_none()
+    await db.execute(update(Resume).where(Resume.id == resume_id)
+                     .values(status="failed", is_active=False, error=error[:5000], file_key=None))
+    await db.commit()
+    return file_key
+
+
+@dataclass(frozen=True)
+class ResumeRef:
+    """Plain copy of what cleanup needs (ORM objects expire on commit)."""
+    id: str
+    file_key: str | None
+
+
+async def activate_resume(db: AsyncSession, resume_id: str, content: str, chunks: int,
+                          parser: str) -> list[ResumeRef]:
+    """Swap the Active Resume in one transaction. Returns the Identity's other finished
+    (ready / failed) Resumes, which the caller deletes from Milvus, MinIO and MySQL.
+    Uploads still processing are left alone; they will swap in when they finish."""
+    resume = await db.get(Resume, resume_id)
+    if resume is None:
+        raise LookupError(f"resume {resume_id} vanished while processing")
+    identity = Identity(user_id=resume.user_id, anon_id=resume.anon_id)
+    others = list((await db.execute(select(Resume).where(
+        _resume_owner(identity), Resume.id != resume_id, Resume.status != "processing"))).scalars())
+    refs = [ResumeRef(o.id, o.file_key) for o in others]
+    for o in others:
+        o.is_active = False
+    resume.status, resume.is_active, resume.error = "ready", True, None
+    resume.content, resume.chunks, resume.parser = content, chunks, parser
+    await db.commit()
+    return refs
+
+
+async def delete_resume_rows(db: AsyncSession, resume_ids: list[str]) -> None:
+    if resume_ids:
+        await db.execute(delete(Resume).where(Resume.id.in_(resume_ids)))
+        await db.commit()
+
 
 # ── user ──────────────────────────────────────────────────────────────────────
 async def create_user(db: AsyncSession, user: User) -> User:
@@ -208,4 +312,3 @@ async def get_user_by_id(db: AsyncSession, user_id: int) -> User | None:
     stmt = select(User).where(User.id == user_id)
     result = await db.execute(stmt)
     return result.scalars().one_or_none()
-

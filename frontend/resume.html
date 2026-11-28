@@ -13,12 +13,13 @@
 
   Endpoints this page calls — search for "BACKEND:" below to find each one:
     • POST {apiBase}/resume/upload   (multipart/form-data, field name "file")
-        returns: { chunks: number }   // number of indexed semantic chunks
-        ⚠ 注意:后端目前直接返回裸数字(index_resume 的 int 返回值),
-          前端已做兼容,但建议后端改为返回 { chunks: number }
+        returns 202: { resume_id, name, status: "processing" }
+        解析(MinerU)和索引在后台进行,上传接口立刻返回。
     • GET  {apiBase}/resume/status
-        returns: { name, chunks, updated_at }  或 404(未上传)
-        ⚠ TODO(后端未实现):页面加载时用它显示"当前已上传的简历"卡片
+        returns: { resume_id, name, status, chunks, updated_at, error, active }  或 404(未上传)
+        status = processing | ready | failed(最近一次上传的状态);
+        active = 聊天当前在用的简历(新简历 ready 之前仍是旧的那份),可能为 null。
+        上传后每 2 秒轮询一次,直到 status 不再是 processing。
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -305,7 +306,7 @@
                   <div
                     style="display:flex;gap:11px;align-items:flex-start;font-size:13.5px;color:#5c5c66;line-height:1.5;">
                     <span style="color:var(--ac,#4b54d4);font-weight:600;flex:none;">3</span><span>Re-uploading
-                      overwrites the old resume and re-indexes it.</span>
+                      replaces the old resume once the new one has been indexed.</span>
                   </div>
                 </div>
               </div>
@@ -511,19 +512,41 @@ class Component extends DCLogic {
     // ─────────────────────────────────────────────────────────────────────────
 
     // ── BACKEND HOOK: GET /resume/status ─────────────────────────────────────
-    // ⚠ TODO(后端未实现):需要一个查询当前简历状态的接口,页面加载时用来
-    //   显示"已上传的简历"卡片。期望返回:
-    //     200 -> { name: string, chunks: number, updated_at: number(ms epoch) }
-    //     404 -> 尚未上传简历
-    //   接口写好后,下面这段代码无需改动即可生效。
+    // 页面加载时显示当前简历;如果上一次上传还在处理中,继续轮询。
+    const d = await this.fetchStatus();
+    if (d && d.status === 'processing') this.pollStatus();
+    // ─────────────────────────────────────────────────────────────────────────
+  }
+
+  componentWillUnmount() { this._stopPoll = true; }
+
+  // GET /resume/status -> 更新简历卡片;404 / 接口不可用时返回 null
+  async fetchStatus() {
     try {
       const res = await fetch(this.API + '/resume/status', { headers: window.Auth.headers() });
-      if (res.ok) {
-        const d = await res.json();
-        this.setState({ resume: { name: d.name, chunks: d.chunks, at: d.updated_at } });
+      if (!res.ok) return null;
+      const d = await res.json();
+      this.setState({ resume: {
+        name: d.name, chunks: d.chunks, at: d.updated_at, status: d.status, error: d.error,
+        active: d.active ? { name: d.active.name, chunks: d.active.chunks, at: d.active.updated_at } : null,
+      } });
+      return d;
+    } catch (e) { return null; }
+  }
+
+  // 每 2 秒查一次,最多 5 分钟;状态变为 ready / failed 时提示
+  async pollStatus() {
+    if (this._polling) return;
+    this._polling = true;
+    try {
+      for (let i = 0; i < 150 && !this._stopPoll; i++) {
+        await this.delay(2000);
+        const d = await this.fetchStatus();
+        if (!d || d.status === 'processing') continue;
+        this.showToast(d.status === 'ready' ? 'Resume indexed' : 'Resume processing failed');
+        return;
       }
-    } catch (e) { /* 接口不可用时不显示简历卡片,不影响上传功能 */ }
-    // ─────────────────────────────────────────────────────────────────────────
+    } finally { this._polling = false; }
   }
   componentDidUpdate() { this.applyAccent(); }
 
@@ -556,12 +579,11 @@ class Component extends DCLogic {
     // The 0–90% bar here is a cosmetic simulation. Wire it to real upload
     // progress (XHR onprogress) if your endpoint streams it.
     for (let p = 0; p <= 90; p += 9) { this.setState({ uploadPct: p }); await this.delay(60); }
-    let chunks;
 
-
+    let data;
     try {
-      // ⚠ BACKEND: upload the file for parsing + indexing.
-      //   POST {API}/resume/upload  (multipart, field "file")  ->  { chunks }
+      // ⚠ BACKEND: upload the file; parsing + indexing continue in the background.
+      //   POST {API}/resume/upload  (multipart, field "file")  ->  202 { resume_id, name, status }
       const fd = new FormData();
       fd.append('file', file);
 
@@ -569,23 +591,20 @@ class Component extends DCLogic {
                               { method: 'POST', body: fd, headers: window.Auth.headers() }
                               );
 
-      if (!res.ok) throw new Error('bad status: ' + res.status);
-      const data = await res.json();
-      // ⚠ 后端目前 /resume/upload 直接返回裸数字(索引的 chunk 数),
-      //   这里两种格式都兼容;后端改成返回 { chunks } 后此行也无需再动。
-      chunks = typeof data === 'number' ? data : data.chunks;
+      data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error((data && data.detail) || ('bad status: ' + res.status));
     } catch (e) {
       // 上传失败:重置上传状态并提示,不生成任何假数据
       this.setState({ uploading: false, uploadPct: 0 });
-      this.showToast('Upload failed — please check the backend and try again');
+      this.showToast('Upload failed — ' + (e.message || 'please try again'));
       return;
     }
 
     this.setState({ uploadPct: 100 });
     await this.delay(250);
-    const resume = { name: file.name, chunks, at: Date.now() };
-    this.setState({ uploading: false, resume });
-    this.showToast('Resume indexed');
+    this.setState({ uploading: false });
+    await this.fetchStatus();   // shows the "processing" card, with the resume chat still uses
+    this.pollStatus();
   }
 
   fmtTime(ts) {
@@ -623,8 +642,14 @@ class Component extends DCLogic {
       uploadPct: this.state.uploadPct + '%',
       progressStyle: { height: '100%', width: this.state.uploadPct + '%', background: 'var(--ac,#4b54d4)', borderRadius: '4px', transition: 'width .2s ease' },
       hasResume: !!r && !this.state.uploading,
-      resumeHeadline: r ? ('Indexed ' + r.chunks + ' chunks — the AI can now read your resume') : '',
-      resumeSubline: r ? (r.name + ' · last updated ' + this.fmtTime(r.at)) : '',
+      resumeHeadline: !r ? '' :
+        r.status === 'processing' ? ('Processing ' + r.name + '…') :
+        r.status === 'failed' ? ('Could not process ' + r.name + (r.error ? ': ' + r.error : '')) :
+        ('Indexed ' + r.chunks + ' chunks — the AI can now read your resume'),
+      resumeSubline: !r ? '' :
+        r.status === 'ready' ? (r.name + ' · last updated ' + this.fmtTime(r.at)) :
+        (r.active ? ('Chat keeps using ' + r.active.name + ' (' + r.active.chunks + ' chunks) until a new resume is ready')
+                  : (r.status === 'processing' ? 'Parsing and indexing, this usually takes under a minute' : 'Please try uploading again')),
       toast: this.state.toast,
     };
   }
