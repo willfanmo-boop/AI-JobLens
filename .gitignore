@@ -32,3 +32,8 @@ docs/
 
 
 eval/.ragas_cache/
+
+# Generated / local agent tooling
+graphify-out/
+.agents/
+skills-lock.json

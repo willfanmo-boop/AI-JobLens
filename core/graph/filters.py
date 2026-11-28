@@ -50,8 +50,3 @@ def to_milvus_filter(filters: JobFilters | dict | None, cutoff: int) -> tuple[st
         clauses.append("level == {level}")
         params["level"] = f.level
     return " and ".join(clauses), params
-
-if __name__ == "__main__":
-    from core.graph.state import IntentDecision
-    IntentDecision(intent="job_search", search_query="x")                # 情况 A：不传 filters
-    IntentDecision(intent="job_search", search_query="x", filters=None)  # 情况 B：显式传 None
