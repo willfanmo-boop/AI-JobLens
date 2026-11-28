@@ -42,3 +42,6 @@ eval = [
     "pymupdf>=1.28.0",
     "python-docx>=1.2.0",
 ]
+
+[tool.uv]
+required-version = ">=0.12.6,<0.13"
