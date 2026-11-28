@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Protocol, TypedDict
 
 from langchain_core.messages import AnyMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from core.graph.filters import JobFilters
 from core.retrieval_config import RetrievalSettings
@@ -27,7 +27,12 @@ class IntentDecision(BaseModel):
         "ONLY with words from earlier turns. Never add synonyms or new terms."))
     filters: JobFilters = Field(default_factory=JobFilters, description=(
         "Hard constraints on job postings for job_search and resume_match; empty otherwise."))
-
+    
+    @field_validator("filters", mode="before")
+    @classmethod
+    def _null_means_no_filters(cls, value):
+        # the classifier prompt asks for null filters on non-retrieval intents
+        return {} if value is None else value
 
 class ChatState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]

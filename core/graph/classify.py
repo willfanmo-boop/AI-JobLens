@@ -65,8 +65,7 @@ def format_transcript(messages: Sequence[BaseMessage]) -> str:
 
 class LLMClassifier:
     def __init__(self, model: str = CLASSIFIER_MODEL):
-        self._llm = ChatOpenAI(model=model, temperature=0).with_structured_output(
-            IntentDecision, method="function_calling")
+        self._llm = ChatOpenAI(model=model, temperature=0).with_structured_output(IntentDecision, method="function_calling")
 
     async def __call__(self, messages: Sequence[BaseMessage]) -> IntentDecision:
         return await self._llm.ainvoke(CLASSIFY_PROMPT.format(transcript=format_transcript(messages)))

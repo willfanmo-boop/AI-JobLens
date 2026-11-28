@@ -30,7 +30,7 @@ Python, Go, Kubernetes
 Built the billing service.
 """
 
-
+# 这个类的作用是模拟一个分类器，它会根据传入的决策返回一个固定的意图决策对象，并记录它所看到的消息。
 class FakeClassifier:
     def __init__(self, decision: IntentDecision):
         self.decision, self.seen = decision, None

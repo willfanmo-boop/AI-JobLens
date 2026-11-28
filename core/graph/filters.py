@@ -26,8 +26,7 @@ class JobFilters(BaseModel):
 
     location: str | None = Field(None, description="City or region the user restricts to, e.g. 'Toronto'")
     is_remote: bool | None = Field(None, description="true for remote-only, false for onsite-only, null if unstated")
-    level: Literal["entry", "mid", "senior"] | None = Field(
-        None, description="Seniority: entry (junior, new grad, intern), mid, senior (incl. staff/lead)")
+    level: Literal["entry", "mid", "senior"] | None = Field(None, description="Seniority: entry (junior, new grad, intern), mid, senior (incl. staff/lead)")
 
 
 def _clean_location(value: str) -> str:
@@ -51,3 +50,8 @@ def to_milvus_filter(filters: JobFilters | dict | None, cutoff: int) -> tuple[st
         clauses.append("level == {level}")
         params["level"] = f.level
     return " and ".join(clauses), params
+
+if __name__ == "__main__":
+    from core.graph.state import IntentDecision
+    IntentDecision(intent="job_search", search_query="x")                # 情况 A：不传 filters
+    IntentDecision(intent="job_search", search_query="x", filters=None)  # 情况 B：显式传 None
