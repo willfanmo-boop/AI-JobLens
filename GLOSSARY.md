@@ -62,9 +62,17 @@ _Avoid_: junk, filler
 
 ## Chat
 
+**Task**:
+One part of a user's chat message that a single Intent can answer, with its own Search Query, Job Filters and Target Role. A message holds one or more Tasks, answered together in one reply.
+_Avoid_: sub-question, sub-query
+
 **Intent**:
-The category of a user's chat question that decides which retrieval path answers it: Resume Lookup, Job Search, Resume Match or Market Analysis.
+The category of a Task that decides which retrieval path answers it: Resume Lookup, Job Search, Resume Match or Market Analysis.
 _Avoid_: route, tool choice
+
+**Unanswered Part**:
+A part of a user's message that no Task covers, such as one that depends on another Task's results. The reply names it and asks the user to send it on its own.
+_Avoid_: ignored part, leftover
 
 **Resume Lookup**:
 An Intent asking about the user's own background, answered only from their Resume.
@@ -83,6 +91,14 @@ _Avoid_: rewritten query, prompt
 **Job Filter**:
 A hard constraint on Job Posting attributes stated in a question, such as remote-only or a location, that excludes postings rather than changing their ranking.
 _Avoid_: condition, criteria
+
+**Target Role**:
+The kind of role a question restricts Job Postings to, such as "data engineering". Like a Job Filter it excludes postings rather than changing their ranking, but it is matched by meaning, not by an exact attribute value.
+_Avoid_: job type, category, title filter
+
+**Shown Job Postings**:
+The numbered Job Postings a reply presented, numbered once across all its Tasks. A positional reference such as "the second one" means the Shown Job Postings of the most recent reply that showed any.
+_Avoid_: last results, job list
 
 **Market Analysis**:
 An Intent asking a statistical question across Job Postings, such as counts, distributions or common skills. It covers only non-expired postings unless the question explicitly asks about history or trends.
