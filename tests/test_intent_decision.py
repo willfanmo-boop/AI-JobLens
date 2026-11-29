@@ -8,3 +8,11 @@ def test_null_filters_from_the_llm_mean_no_filters():
          "search_query": "how many jobs in Toronto?", 
          "filters": None})
     assert d.filters == JobFilters() 
+
+def test_blank_target_role_from_the_llm_means_no_target_role():
+    d = IntentDecision.model_validate({"intent": "resume_match", "search_query": "jobs for me", "target_role": "  "})
+    assert d.target_role is None
+
+
+def test_target_role_defaults_to_none_when_unstated():
+    assert IntentDecision(intent="resume_match", search_query="jobs for me").target_role is None

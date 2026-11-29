@@ -15,7 +15,7 @@ Intent = Literal["resume_lookup", "job_search", "resume_match", "market_analysis
 
 
 class IntentDecision(BaseModel):
-    """classify_intent's structured output (GLOSSARY: Intent, Search Query, Job Filter)."""
+    """classify_intent's structured output (GLOSSARY: Intent, Search Query, Job Filter, Target Role)."""
     intent: Intent = Field(description=(
         "resume_lookup: about the user's own background, answered only from their resume. "
         "job_search: job postings matching criteria stated in the conversation. "
@@ -27,18 +27,28 @@ class IntentDecision(BaseModel):
         "ONLY with words from earlier turns. Never add synonyms or new terms."))
     filters: JobFilters = Field(default_factory=JobFilters, description=(
         "Hard constraints on job postings for job_search and resume_match; empty otherwise."))
-    
+    target_role: str | None = Field(None, description=(
+        "The kind of role the user restricts resume_match results to, as short text such as "
+        "'data engineering'. Not a skill list and not a seniority level (that is filters.level). "
+        "null when unstated, and null for every other intent."))
+
     @field_validator("filters", mode="before")
     @classmethod
     def _null_means_no_filters(cls, value):
         # the classifier prompt asks for null filters on non-retrieval intents
         return {} if value is None else value
 
+    @field_validator("target_role")
+    @classmethod
+    def _blank_means_no_target_role(cls, value):
+        return value.strip() or None if value is not None else None
+
 class ChatState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     intent: Intent
     search_query: str
     filters: JobFilters
+    target_role: str | None
     # rendered retrieval output handed to generate
     results: str
     # set by a retrieval node to answer without the LLM (no resume, still processing)
@@ -67,9 +77,9 @@ class ResumeSnippet:
 
 
 class Retriever(Protocol):
-    async def search_jobs(self, query: str, filters: JobFilters,
-                          settings: RetrievalSettings) -> list[JobHit]:
-        """Non-expired Job Postings, best first."""
+    async def search_jobs(self, query: str, filters: JobFilters, settings: RetrievalSettings,
+                          job_ids: list[str] | None = None) -> list[JobHit]:
+        """Non-expired Job Postings, best first; only among `job_ids` when given."""
         ...
 
     async def search_resume(self, query: str, settings: RetrievalSettings) -> list[ResumeSnippet]:

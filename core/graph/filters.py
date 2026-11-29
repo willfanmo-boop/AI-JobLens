@@ -35,11 +35,14 @@ def _clean_location(value: str) -> str:
     return cleaned.title() if cleaned.islower() or cleaned.isupper() else cleaned
 
 
-def to_milvus_filter(filters: JobFilters | dict | None, cutoff: int) -> tuple[str, dict]:
+def to_milvus_filter(filters: JobFilters | dict | None, cutoff: int,
+                     job_ids: list[str] | None = None) -> tuple[str, dict]:
     """(expression, params) restricting job_postings to non-expired postings
-    (`posted_at >= cutoff`, unix seconds) that satisfy `filters`."""
+    (`posted_at >= cutoff`, unix seconds) that satisfy `filters` and, when `job_ids`
+    is non-empty, are among those ids (a Target Role candidate pool, ADR 0004)."""
     f = filters if isinstance(filters, JobFilters) else JobFilters.model_validate(filters or {})
-    clauses, params = ["posted_at >= {cutoff}"], {"cutoff": cutoff}
+    clauses = ["posted_at >= {cutoff}"]
+    params: dict[str, object] = {"cutoff": cutoff}
     if f.location and (loc := _clean_location(f.location)):
         clauses.append("location like {location}")
         params["location"] = f"%{loc}%"
@@ -49,4 +52,7 @@ def to_milvus_filter(filters: JobFilters | dict | None, cutoff: int) -> tuple[st
     if f.level is not None:
         clauses.append("level == {level}")
         params["level"] = f.level
+    if job_ids:
+        clauses.append("job_id in {job_ids}")
+        params["job_ids"] = list(job_ids)
     return " and ".join(clauses), params

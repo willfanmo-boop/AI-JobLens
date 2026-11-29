@@ -1,4 +1,4 @@
-"""classify_intent: one structured-output call -> {intent, search_query, filters}."""
+"""classify_intent: one structured-output call -> {intent, search_query, filters, target_role}."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -42,6 +42,13 @@ filters (job_search and resume_match only; leave them all null for other intents
   "any remote ones?" adds is_remote=true and keeps the location, "anywhere" / "forget the location"
   drops it.
 - A new, unrelated search starts with no filters.
+
+target_role (resume_match only; null for every other intent):
+- The KIND of role the user restricts results to, as short text: "data engineering jobs that match my
+  resume" -> "data engineering", "which product manager roles fit me?" -> "product management".
+- It is a kind of role, not a skill list ("Python and SQL jobs" has none) and not a seniority level
+  ("senior jobs" sets filters.level, not target_role).
+- null when the user names no kind of role ("jobs that match my resume", "remote ones that fit me").
 
 Conversation (oldest first; `resolved` is how each assistant turn was handled):
 {transcript}"""

@@ -19,6 +19,8 @@ resume_match:
   dense: 0.7
   sparse: 0.3
   k: 10
+  # Target Role candidate pool size N (ADR 0004). UNVALIDATED default; tuned in #8.
+  pool_size: 50
 
 resume_lookup:
   dense: 0.7

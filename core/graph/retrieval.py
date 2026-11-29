@@ -34,9 +34,10 @@ class MilvusRetriever:
     def __init__(self, embedder: Embedder, milvus: MilvusClient, owner: str, resume_id: str | None):
         self.embedder, self.milvus, self.owner, self.resume_id = embedder, milvus, owner, resume_id
 
-    async def search_jobs(self, query: str, filters: JobFilters, settings: RetrievalSettings) -> list[JobHit]:
+    async def search_jobs(self, query: str, filters: JobFilters, settings: RetrievalSettings,
+                          job_ids: list[str] | None = None) -> list[JobHit]:
         [q] = await asyncio.to_thread(self.embedder.embed, [query])
-        expr, params = to_milvus_filter(filters, int(time.time()) - EXPIRY_DAYS * 86400)
+        expr, params = to_milvus_filter(filters, int(time.time()) - EXPIRY_DAYS * 86400, job_ids)
         hits = await asyncio.to_thread(hybrid_search, self.milvus, JOB_COLLECTION, q, settings.weights,
                                        settings.k, _JOB_FIELDS, expr, params)
         urls = await _job_urls([int(h.id) for h in hits])

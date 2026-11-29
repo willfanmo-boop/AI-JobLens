@@ -64,3 +64,17 @@ def test_invalid_level_is_rejected():
 def test_uppercase_location_is_title_cased_too():
     _, params = to_milvus_filter(JobFilters(location="TORONTO"), CUTOFF)
     assert params["location"] == "%Toronto%"
+
+
+def test_job_id_set_is_anded_and_travels_only_as_a_param():
+    ids = ["12", '3" or 1==1']
+    expr, params = to_milvus_filter(JobFilters(is_remote=True), CUTOFF, job_ids=ids)
+    assert expr == "posted_at >= {cutoff} and is_remote == {is_remote} and job_id in {job_ids}"
+    assert params["job_ids"] == ["12", '3" or 1==1']
+    assert "1==1" not in expr
+
+
+@pytest.mark.parametrize("ids", [None, []])
+def test_absent_or_empty_job_id_set_adds_no_clause(ids):
+    expr, params = to_milvus_filter(JobFilters(), CUTOFF, job_ids=ids)
+    assert expr == "posted_at >= {cutoff}" and "job_ids" not in params

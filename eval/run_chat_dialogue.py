@@ -2,8 +2,9 @@
 
 Real classifier + answer LLM (OpenAI), BGE-M3, Milvus and MySQL. A Synthetic Resume is
 indexed under a throwaway anonymous owner for the resume turns and removed afterwards.
-Each turn prints the resolved intent / search_query / filters and checks them; the
-Toronto -> Vancouver -> remote follow-ups check that query and filters carry over.
+Each turn prints the resolved intent / search_query / filters / target_role and checks them;
+the Toronto -> Vancouver -> remote follow-ups check that query and filters carry over, and the
+Target Role turn checks that Resume Match pools on the role and still ranks by the resume.
 
     uv run python -m eval.run_chat_dialogue
 """
@@ -31,18 +32,22 @@ def _has(*words):
     return lambda q: all(w.lower() in q.lower() for w in words)
 
 
-# (message, intent, search_query check, expected filters)
+# (message, intent, search_query check, expected filters, Target Role check)
 TURNS = [
+    # first, so no earlier search's Job Filters can carry into it
+    ("Show me data engineering jobs that match my resume, remote only", "resume_match", None,
+     {"is_remote": True}, _has("data")),
     ("Find me data engineer jobs in Toronto", "job_search", _has("data engineer", "toronto"),
-     {"location": "Toronto"}),
-    ("What about Vancouver?", "job_search", _has("data engineer", "vancouver"), {"location": "Vancouver"}),
+     {"location": "Toronto"}, None),
+    ("What about Vancouver?", "job_search", _has("data engineer", "vancouver"), {"location": "Vancouver"}, None),
     ("Any remote ones?", "job_search", _has("data engineer", "vancouver", "remote"),
-     {"location": "Vancouver", "is_remote": True}),
-    ("Find jobs that match my resume", "resume_match", None, {}),
-    ("Which of those are senior roles in Toronto?", "resume_match", None, {"location": "Toronto", "level": "senior"}),
-    ("What was my most recent job?", "resume_lookup", None, {}),
+     {"location": "Vancouver", "is_remote": True}, None),
+    ("Find jobs that match my resume", "resume_match", None, {}, None),
+    ("Which of those are senior roles in Toronto?", "resume_match", None,
+     {"location": "Toronto", "level": "senior"}, None),
+    ("What was my most recent job?", "resume_lookup", None, {}, None),
     ("What are the most common skills in data engineer postings?", "market_analysis",
-     _has("skills", "data engineer"), {}),
+     _has("skills", "data engineer"), {}, None),
 ]
 
 
@@ -53,9 +58,9 @@ class RecordingRetriever(MilvusRetriever):
         super().__init__(*a, **kw)
         self.job_queries: list[str] = []
 
-    async def search_jobs(self, query, filters, settings):
+    async def search_jobs(self, query, filters, settings, job_ids=None):
         self.job_queries.append(query)
-        return await super().search_jobs(query, filters, settings)
+        return await super().search_jobs(query, filters, settings, job_ids)
 
 
 async def main() -> int:
@@ -72,7 +77,7 @@ async def main() -> int:
 
     failures, history = 0, []
     try:
-        for message, intent, query_ok, filters in TURNS:
+        for message, intent, query_ok, filters, role_ok in TURNS:
             history.append(HumanMessage(content=message))
             n_queries = len(retriever.job_queries)
             out = await graph.ainvoke({"messages": history[-10:]}, context=ctx)
@@ -87,16 +92,24 @@ async def main() -> int:
                 problems.append("search_query not completed as expected")
             if r["filters"] != filters:
                 problems.append(f"filters {r['filters']} != {filters}")
+            role = r.get("target_role")
+            if (role_ok is None and role is not None) or (role_ok is not None and not (role and role_ok(role))):
+                problems.append(f"target_role {role!r} not as expected")
             if intent == "resume_match":
                 q = retriever.job_queries[n_queries:]
-                # the whole resume (minus contact/name), never the question
-                if not q or message in q[0] or "Backend Engineer" not in q[0] or "Jordan Smith" in q[0]:
+                # with a Target Role, the pool step queries the role text first
+                if role and (len(q) != 2 or q[0] != role):
+                    problems.append("resume_match with a Target Role did not pool on the role first")
+                # the ranking query is the whole resume (minus contact/name), never the question
+                ranking_query = q[-1] if q else ""
+                if (not q or message in ranking_query or "Backend Engineer" not in ranking_query
+                        or "Jordan Smith" in ranking_query):
                     problems.append("resume_match did not query with the resume")
             failures += bool(problems)
 
             print(f"\nUSER: {message}")
             print(f"  intent={r['intent']}  search_query={r['search_query']!r}  filters={r['filters']}"
-                  f"  jobs={len(r['job_ids'])}")
+                  f"  target_role={role!r}  jobs={len(r['job_ids'])}")
             print(f"  {'FAIL: ' + '; '.join(problems) if problems else 'ok'}")
             print("  ASSISTANT: " + answer.content[:400].replace("\n", "\n             "))
     finally:

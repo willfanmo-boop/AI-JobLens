@@ -40,18 +40,24 @@ class FakeClassifier:
         return self.decision
 
 
+def _job(job_id, title="Backend Engineer"):
+    return JobHit(job_id=job_id, title=title, company="Acme", location="Toronto, ON, CA", is_remote=False,
+                  level="mid", url=f"https://jobs.example/{job_id}", text="Go and Kubernetes.")
+
+
 class FakeRetriever:
-    def __init__(self, jobs=None, snippets=None):
-        self.jobs = jobs if jobs is not None else [
-            JobHit(job_id="7", title="Backend Engineer", company="Acme", location="Toronto, ON, CA",
-                   is_remote=False, level="mid", url="https://jobs.example/7", text="Go and Kubernetes.")]
+    """`jobs` answers every job search; `job_responses` instead answers them one per call, in order."""
+
+    def __init__(self, jobs=None, snippets=None, job_responses=None):
+        self.jobs = jobs if jobs is not None else [_job("7")]
+        self.job_responses = list(job_responses) if job_responses is not None else None
         self.snippets = snippets if snippets is not None else [
             ResumeSnippet(section="Work Experience", entry="Software Engineer, Acme", text="Built billing.")]
         self.job_calls, self.resume_calls = [], []
 
-    async def search_jobs(self, query, filters, settings):
-        self.job_calls.append((query, filters, settings))
-        return self.jobs
+    async def search_jobs(self, query, filters, settings, job_ids=None):
+        self.job_calls.append((query, filters, settings, job_ids))
+        return self.job_responses.pop(0) if self.job_responses is not None else self.jobs
 
     async def search_resume(self, query, settings):
         self.resume_calls.append((query, settings))
@@ -94,8 +100,8 @@ def test_job_search_uses_search_query_filters_and_job_search_weights():
     d = IntentDecision(intent="job_search", search_query="go jobs in Toronto",
                        filters=JobFilters(location="Toronto"))
     out, _, retriever, llm, _ = _run(d)
-    [(query, filters, settings)] = retriever.job_calls
-    assert query == "go jobs in Toronto"
+    [(query, filters, settings, job_ids)] = retriever.job_calls
+    assert query == "go jobs in Toronto" and job_ids is None
     assert filters == JobFilters(location="Toronto")
     assert settings == CFG["job_search"]
     assert out["last_job_ids"] == ["7"]
@@ -107,7 +113,9 @@ def test_resume_match_always_queries_with_the_active_resume_not_the_question():
     d = IntentDecision(intent="resume_match", search_query="find jobs that match my resume",
                        filters=JobFilters(is_remote=True))
     _, _, retriever, _, _ = _run(d, resume=ActiveResume(id="r1", content=RESUME_MD))
-    [(query, filters, settings)] = retriever.job_calls
+    # without a Target Role: one Resume search, unrestricted
+    [(query, filters, settings, job_ids)] = retriever.job_calls
+    assert job_ids is None
     assert "Built the billing service" in query and "Kubernetes" in query
     assert "find jobs" not in query
     # contact details and the name are stripped
@@ -165,7 +173,7 @@ def test_answer_records_how_the_turn_was_resolved_for_follow_ups():
     out, *_ = _run(d)
     resolved = out["messages"][-1].additional_kwargs["retrieval"]
     assert resolved == {"intent": "job_search", "search_query": "go jobs in Toronto",
-                        "filters": {"location": "Toronto"}, "job_ids": ["7"]}
+                        "filters": {"location": "Toronto"}, "target_role": None, "job_ids": ["7"]}
 
 
 def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
@@ -178,3 +186,77 @@ def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
     assert "data engineer jobs in Toronto" in transcript
     assert "'location': 'Toronto'" in transcript
     assert transcript.strip().endswith("the question")
+
+
+RESUME = ActiveResume(id="r1", content=RESUME_MD)
+
+
+def _target_role_decision(**filters):
+    return IntentDecision(intent="resume_match", search_query="data engineering jobs that match my resume",
+                          filters=JobFilters(**filters), target_role="data engineering")
+
+
+def test_resume_match_with_a_target_role_ranks_by_resume_inside_a_target_role_pool():
+    pool = [_job("1", "Data Engineer"), _job("2", "ETL Developer"), _job("3", "Analytics Engineer")]
+    retriever = FakeRetriever(job_responses=[pool, [_job("2", "ETL Developer"), _job("1", "Data Engineer")]])
+    out, *_ = _run(_target_role_decision(is_remote=True), resume=RESUME, retriever=retriever)
+
+    [(pool_q, pool_f, pool_s, pool_ids), (rank_q, rank_f, rank_s, rank_ids)] = retriever.job_calls
+    # pool step: the Target Role text, the turn's Job Filters, Job Search weights, k = N
+    assert pool_q == "data engineering" and pool_ids is None
+    assert pool_f == JobFilters(is_remote=True)
+    assert pool_s.weights == CFG["job_search"].weights
+    assert pool_s.k == CFG["resume_match"].pool_size == 50
+    # rank step: the whole Resume, restricted to exactly the pool, Resume Match weights and k
+    assert "Built the billing service" in rank_q and "data engineering" not in rank_q
+    assert rank_ids == ["1", "2", "3"]
+    assert rank_f == JobFilters(is_remote=True)
+    assert rank_s.weights == CFG["resume_match"].weights and rank_s.k == CFG["resume_match"].k
+    assert out["last_job_ids"] == ["2", "1"]
+
+
+def test_an_empty_target_role_pool_still_reaches_generate_with_no_matching_job_postings():
+    retriever = FakeRetriever(job_responses=[[]])
+    out, _, retriever, llm, _ = _run(_target_role_decision(), resume=RESUME, retriever=retriever)
+    # only the pool step ran: an empty id set must never reach Milvus as "no restriction"
+    assert len(retriever.job_calls) == 1
+    assert llm.calls and "No matching job postings" in _context_text(llm)
+    assert out["last_job_ids"] == []
+
+
+@pytest.mark.parametrize("processing", [False, True])
+def test_target_role_resume_match_without_an_active_resume_skips_both_searches(processing):
+    out, _, retriever, llm, _ = _run(_target_role_decision(), processing=processing)
+    assert not retriever.job_calls and not llm.calls
+    assert ("processing" if processing else "upload") in out["messages"][-1].content.lower()
+
+
+def test_fewer_than_k_results_say_only_these_satisfy_the_target_role_and_job_filters():
+    pool = [_job("1", "Data Engineer"), _job("2", "ETL Developer")]
+    retriever = FakeRetriever(job_responses=[pool, pool])
+    _, _, _, llm, _ = _run(_target_role_decision(location="Toronto"), resume=RESUME, retriever=retriever)
+    context = _context_text(llm).lower()
+    assert "only these 2 job postings" in context
+    assert "target role" in context and "job filters" in context
+
+
+def test_a_full_page_of_target_role_results_has_no_shortfall_note():
+    full = [_job(str(i)) for i in range(CFG["resume_match"].k)]
+    retriever = FakeRetriever(job_responses=[full, full])
+    _, _, _, llm, _ = _run(_target_role_decision(), resume=RESUME, retriever=retriever)
+    assert "only these" not in _context_text(llm).lower()
+
+
+def test_target_role_is_recorded_for_the_turn_and_shown_in_the_answer_context():
+    retriever = FakeRetriever(job_responses=[[_job("1")], [_job("1")]])
+    out, _, _, llm, _ = _run(_target_role_decision(is_remote=True), resume=RESUME, retriever=retriever)
+    resolved = out["messages"][-1].additional_kwargs["retrieval"]
+    assert resolved == {"intent": "resume_match", "search_query": "data engineering jobs that match my resume",
+                        "filters": {"is_remote": True}, "target_role": "data engineering", "job_ids": ["1"]}
+    assert "Target Role applied: data engineering" in _context_text(llm)
+
+
+def test_target_role_is_dropped_for_intents_it_does_not_apply_to():
+    d = IntentDecision(intent="market_analysis", search_query="how many data jobs?", target_role="data engineering")
+    out, *_ = _run(d)
+    assert out["messages"][-1].additional_kwargs["retrieval"]["target_role"] is None

@@ -13,6 +13,7 @@ graph can be compiled once at startup; per-request ones come in ChatContext.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Protocol
 
@@ -87,11 +88,15 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
 
     async def classify_intent(state: ChatState) -> dict:
         d = await classify(state["messages"])
+        # a Target Role restricts Job Postings, so it means nothing for the other Intents (ADR 0004);
+        # only Resume Match retrieval uses it, Job Search keeps it just to record it
+        target_role = d.target_role if d.intent in ("job_search", "resume_match") else None
         return {"intent": d.intent, "search_query": d.search_query, "filters": d.filters,
-                "reply": None, "results": "", "last_job_ids": []}
+                "target_role": target_role, "reply": None, "results": "", "last_job_ids": []}
 
-    async def _jobs(query: str, filters: JobFilters, settings: RetrievalSettings, ctx: ChatContext) -> dict:
-        hits = await ctx.retriever.search_jobs(query, filters, settings)
+    async def _jobs(query: str, filters: JobFilters, settings: RetrievalSettings, ctx: ChatContext,
+                    job_ids: list[str] | None = None) -> dict:
+        hits = await ctx.retriever.search_jobs(query, filters, settings, job_ids=job_ids)
         return {"results": render_jobs(hits), "last_job_ids": [h.job_id for h in hits]}
 
     async def job_search(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
@@ -101,7 +106,22 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         ctx = runtime.context
         if (early := _no_resume_reply(ctx)) is not None:
             return early
-        return await _jobs(resume_match_query(ctx.resume.content), state["filters"], cfg["resume_match"], ctx)
+        settings = cfg["resume_match"]
+        query = resume_match_query(ctx.resume.content)
+        if not (target_role := state.get("target_role")):
+            return await _jobs(query, state["filters"], settings, ctx)
+        # Target Role: a Job Search style search on the role text picks a candidate pool of N
+        # postings, then the Resume ranks only inside it; the role never enters the Resume query
+        pool_settings = replace(cfg["job_search"], k=settings.pool_size, pool_size=None)
+        pool = await ctx.retriever.search_jobs(target_role, state["filters"], pool_settings)
+        if not pool:
+            return {"results": render_jobs([]), "last_job_ids": []}
+        out = await _jobs(query, state["filters"], settings, ctx, job_ids=[h.job_id for h in pool])
+        if 0 < (n := len(out["last_job_ids"])) < settings.k:
+            # never relax the Target Role to fill the list; say why it is short instead
+            out["results"] = (f"Only these {n} job postings satisfy the Target Role and Job Filters; "
+                              f"say so, and do not suggest other roles.\n\n{out['results']}")
+        return out
 
     async def resume_lookup(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
         ctx = runtime.context
@@ -118,6 +138,7 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
     async def generate(state: ChatState) -> dict:
         resolved = {"intent": state["intent"], "search_query": state["search_query"],
                     "filters": state["filters"].model_dump(exclude_none=True),
+                    "target_role": state.get("target_role"),
                     "job_ids": state.get("last_job_ids", [])}
         if state.get("reply"):
             content = state["reply"]
@@ -125,6 +146,7 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
             guide = _INTENT_GUIDE[state["intent"]].format(today=f"{date.today():%Y-%m-%d}")
             filters = resolved["filters"]
             context = (f"Retrieved context for the latest user message.\n{guide}\n"
+                       + (f"Target Role applied: {resolved['target_role']}\n" if resolved["target_role"] else "")
                        + (f"Job filters applied: {filters}\n" if filters else "")
                        + f"\n{state['results']}")
             messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],
