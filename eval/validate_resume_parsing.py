@@ -14,7 +14,7 @@ import re
 
 from core.ingest.mineru_client import MinerUClient
 from core.ingest.resume_markdown import chunk_resume
-from eval.gen_resumes import RESUME_DIR
+from eval.common import RESUME_DIR
 
 
 def _norm(s: str) -> str:

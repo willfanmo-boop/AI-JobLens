@@ -29,7 +29,7 @@ from core.embedding import BGEM3Embedder
 from core.ingest.resume_markdown import strip_contact
 from core.vectorstore.milvus import get_client
 from eval.common import DATA_DIR, read_jsonl
-from eval.gen_resumes import RESUME_DIR
+from eval.common import RESUME_DIR
 from eval.run_job_search import GRID, SNAPSHOT_COLLECTION, _hybrid, _single_leg
 
 K = 10

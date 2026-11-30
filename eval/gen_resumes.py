@@ -25,9 +25,7 @@ from docx.shared import Pt
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
-from eval.common import DATA_DIR
-
-RESUME_DIR = DATA_DIR / "resumes"
+from eval.common import RESUME_DIR
 LAYOUTS = ["docx-styles", "docx-bold", "pdf-single", "pdf-two-col"]
 
 # Mostly roles the frozen Job Posting snapshot covers (Toronto/Vancouver tech), plus

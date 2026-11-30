@@ -40,7 +40,7 @@ from core.ingest.resume_markdown import resume_match_query, strip_contact
 from core.retrieval_config import load_retrieval_config
 from core.vectorstore.milvus import get_client, hybrid_search
 from eval.common import DATA_DIR, read_jsonl, write_jsonl
-from eval.gen_resumes import RESUME_DIR
+from eval.common import RESUME_DIR
 from eval.run_job_search import SNAPSHOT_COLLECTION
 from eval.run_resume_match import JUDGE_MODEL, JUDGE_PROMPT, JUDGMENTS, K, Judgment, bootstrap, ndcg
 

@@ -20,6 +20,8 @@ load_dotenv(".env")
 # ---- 路径常量 ----------------------------------------------------------------
 # DATA_DIR：eval/data/ 目录，存放评测集和评测结果
 DATA_DIR = Path(__file__).resolve().parent / "data"
+# RESUME_DIR：Synthetic Resumes（eval/gen_resumes.py 生成）
+RESUME_DIR = DATA_DIR / "resumes"
 # JOB_SEARCH_SET：评测集文件，每行一个 JSON（一条查询 + 它对应的“正确答案”职位 id）
 JOB_SEARCH_SET = DATA_DIR / "job_search.jsonl"
 # RESULTS_MD：人工整理的评测结论文档（跑完评测后把结果表格粘贴进去）
