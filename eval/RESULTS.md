@@ -186,3 +186,57 @@ uv run python -m eval.gen_resumes                # 生成并渲染 10 份合成�
 uv run python -m eval.validate_resume_parsing    # MinerU 解析 + 规整验证（结果缓存在 *.mineru.md）
 uv run python -m eval.run_resume_match           # pooling + LLM 打分 + nDCG@10（打分结果有缓存）
 ```
+
+## Resume Match：Target Role 与候选池大小 N（#8，2026-11-29）
+
+ADR 0004 规定，带 Target Role 的 Resume Match 分两步：先用 Target Role 文本做一次 Job Search 式的 hybrid 检索（Job Search 权重 0.6/0.4），取前 N 个职位作为候选池；再用整份简历做查询（Resume Match 权重 0.7/0.3，k = 10），只在候选池里排序。这里评估这道硬约束是否有效、是否损害简历匹配度，并确定 N。（`eval/run_target_role.py`）
+
+- **问题集**：10 份 Synthetic Resume，每份配 2 条 Target Role 问题，由 gpt-4o-mini 生成，共 20 条（`eval/data/target_role_questions.jsonl`）。一条问的是简历本身的方向（own，如 data-eng → data engineering），一条问的是一个合理的相邻方向（adjacent，如 data-analyst → data engineering）。问题里不带地点、remote、级别等 Job Filter。
+- **检索范围**：冻结快照 `eval_job_postings`，797 个职位。每条问题跑 4 个配置：N = 30 / 50 / 100，加上"无候选池"（不带 Target Role 的 Resume Match，作参照）。候选池的限制走生产代码的 filter 构造函数（`job_id in {job_ids}`，参数传值）。
+- **Role conformance**：top-10 中被 LLM 裁判判为属于该 Target Role 的比例。365 对"Target Role + 职位"，gpt-4o-mini 逐对判断"属于 / 不属于"，缓存在 `eval/data/target_role_judgments.jsonl`。
+- **nDCG@10**：沿用 Phase 2.6 的 0/1/2 简历匹配打分（同一 prompt、同一缓存 `eval/data/resume_match_judgments.jsonl`）。原有打分是从不受限的排序里 pooling 得来的，候选池会捞出没打过分的职位，所以先补打了 142 对，缓存从 222 对增加到 364 对。**排序里出现任何没打过分的职位，脚本会直接报错**，不会按 0 分计算。理想排序取该问题 4 个配置 top-10 的并集。
+- **nDCG@10 in role**：同上，但不属于 Target Role 的职位一律记 0 分，即"在 Target Role 允许的职位里，排序对简历匹配得好不好"。普通 nDCG@10 会奖励"简历很匹配、但不属于所问方向"的职位，而这正是 Target Role 要排除的东西，所以选 N 时主要看这一列和 Role conformance。
+
+| 配置 | Role conformance | nDCG@10 | nDCG@10 in role |
+|---|---|---|---|
+| 无候选池（不带 Target Role） | 0.510 | **0.691** | 0.504 |
+| **N = 30（已选用）** | **0.675** | 0.532 | 0.554 |
+| N = 50（原默认值） | 0.645 | 0.553 | 0.547 |
+| N = 100 | 0.615 | 0.611 | **0.584** |
+
+所有配置每条问题都返回满 10 条（问题不带 Job Filter，候选池不会不足 10 个）。
+
+配对 bootstrap（20 条问题，4000 次重采样），前者减后者，格式为均值 [95% CI]：
+
+| 对比 | Δ Role conformance | Δ nDCG@10 | Δ nDCG@10 in role |
+|---|---|---|---|
+| N=50 − N=30 | −0.030 [−0.075, +0.010] | +0.021 [−0.007, +0.050] | −0.007 [−0.063, +0.058] |
+| N=100 − N=50 | −0.030 [−0.075, +0.005] | +0.057 [+0.003, +0.115] | +0.036 [−0.027, +0.101] |
+| N=100 − N=30 | −0.060 [−0.125, +0.000] | +0.078 [+0.020, +0.140] | +0.030 [−0.050, +0.114] |
+| N=30 − 无候选池 | +0.165 [+0.080, +0.270] | −0.159 [−0.243, −0.078] | +0.050 [−0.065, +0.183] |
+| N=50 − 无候选池 | +0.135 [+0.045, +0.235] | −0.138 [−0.219, −0.060] | +0.043 [−0.058, +0.152] |
+| N=100 − 无候选池 | +0.105 [+0.015, +0.200] | −0.081 [−0.158, −0.008] | +0.079 [−0.016, +0.183] |
+
+### 结论
+
+1. **硬约束有效。**三个 N 的 Role conformance 都显著高于无候选池，N=30 从 0.51 提升到 0.68。提升主要来自 adjacent 问题：无候选池时，排序完全跟着简历走，问相邻方向基本拿到的还是简历本身方向的职位（如 mobile → platform engineering 0.0 → 0.7，data-analyst → data engineering 0.2 → 1.0）。
+2. **普通 nDCG@10 下降是预期中的代价，不是排序变差。**下降的部分正是被排除掉的"简历很匹配、但不属于所问方向"的职位。只算属于 Target Role 的职位时（nDCG@10 in role），三个 N 都不低于无候选池（点估计高 0.04–0.08，CI 跨 0）。也就是说，在用户要的方向里，排序对简历的匹配没有变差。
+3. **N 越大，Role conformance 越低，普通 nDCG 越高。**候选池越大，越多不属于该方向、但和简历更像的职位能进到 top-10。N=100 比 N=30 的 conformance 低 0.06（CI 上界正好是 0），普通 nDCG 显著高 0.078，而 in-role nDCG 两者区分不开。
+4. **选 N = 30。**Target Role 这一功能存在的目的就是"不给用户看没问的方向"（ADR 0004 否决 RRF 的理由），所以优先看 Role conformance。N=30 的点估计最好，in-role nDCG 也不比 50、100 差。30 和 50 在三项指标上都区分不开，选 30 只是因为 conformance 的点估计更高，方向也与第 3 条一致。
+
+### 局限
+
+- **conformance 的上限被职位库限制。**797 个职位里有些方向本来就很少（mobile、product management、UI/UX design、hardware engineering），Target Role 检索的前 30 名里已经混进了别的方向，所以这些问题在任何 N 下的 conformance 都只有 0.0–0.3。职位库变大后，同样的 N 会更"纯"，届时应重跑这个评估。这也是 ADR 0004 里暂缓的"索引时给职位打方向标签"方案的一个论据。
+- 只有 20 条问题，而且来自 10 份简历，同一份简历的两条问题不独立，置信区间偏乐观。30 和 50 的差别在噪声以内。
+- 问题和 Target Role 由 LLM 生成，措辞很统一（"Can you find X jobs that fit my resume?"），也没有带 Job Filter。评估直接使用生成时的 Target Role，不经过分类器提取，所以只衡量检索，不衡量提取。
+- 问题集、出题、两种打分全部由 gpt-4o-mini 完成。**人工抽查还没做**：20 条问题和 20 对 Role conformance 判断在 `eval/data/target_role_review.md`。
+- 简历匹配打分沿用 Phase 2.6 的 prompt，那 20 对的人工抽查同样还没做。
+
+### 复现
+
+```
+uv run python -m eval.run_target_role                    # 问题集、两种打分都有缓存，再跑不调用 LLM
+uv run python -m eval.run_target_role --regen-questions  # 重新生成问题集（之后新职位会自动补打分）
+```
+
+需要先 `docker compose up -d` 启动 Milvus，并且已有 `eval/data/resumes/*.mineru.md`（`eval.validate_resume_parsing` 的输出）。

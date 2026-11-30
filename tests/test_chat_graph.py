@@ -215,7 +215,7 @@ def test_resume_match_with_a_target_role_ranks_by_resume_inside_a_target_role_po
     assert pool_q == "data engineering" and pool_ids is None
     assert pool_f == JobFilters(is_remote=True)
     assert pool_s.weights == CFG["job_search"].weights
-    assert pool_s.k == CFG["resume_match"].pool_size == 50
+    assert pool_s.k == CFG["resume_match"].pool_size
     # rank step: the whole Resume, restricted to exactly the pool, Resume Match weights and k
     assert "Built the billing service" in rank_q and "data engineering" not in rank_q
     assert rank_ids == ["1", "2", "3"]

@@ -19,8 +19,10 @@ resume_match:
   dense: 0.7
   sparse: 0.3
   k: 10
-  # Target Role candidate pool size N (ADR 0004). UNVALIDATED default; tuned in #8.
-  pool_size: 50
+  # Target Role candidate pool size N (ADR 0004). Tuned 2026-11-29 on 20 Target Role questions
+  # (eval/RESULTS.md, #8): N=30 had the best Role conformance (0.675; 50: 0.645, 100: 0.615)
+  # with in-role nDCG@10 no worse; 30 and 50 are within noise. Re-check when the corpus grows.
+  pool_size: 30
 
 resume_lookup:
   dense: 0.7
