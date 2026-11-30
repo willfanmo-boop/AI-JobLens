@@ -145,8 +145,10 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         else:
             guide = _INTENT_GUIDE[state["intent"]].format(today=f"{date.today():%Y-%m-%d}")
             filters = resolved["filters"]
+            # only Resume Match retrieval applies the Target Role; Job Search just records it
+            applied_role = resolved["target_role"] if state["intent"] == "resume_match" else None
             context = (f"Retrieved context for the latest user message.\n{guide}\n"
-                       + (f"Target Role applied: {resolved['target_role']}\n" if resolved["target_role"] else "")
+                       + (f"Target Role applied: {applied_role}\n" if applied_role else "")
                        + (f"Job filters applied: {filters}\n" if filters else "")
                        + f"\n{state['results']}")
             messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],

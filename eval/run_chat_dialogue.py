@@ -3,8 +3,10 @@
 Real classifier + answer LLM (OpenAI), BGE-M3, Milvus and MySQL. A Synthetic Resume is
 indexed under a throwaway anonymous owner for the resume turns and removed afterwards.
 Each turn prints the resolved intent / search_query / filters / target_role and checks them;
-the Toronto -> Vancouver -> remote follow-ups check that query and filters carry over, and the
-Target Role turn checks that Resume Match pools on the role and still ranks by the resume.
+the Toronto -> Vancouver -> remote follow-ups check that query, filters and Target Role carry over,
+the "which of these match my resume?" follow-up checks they carry into Resume Match, "any role is
+fine" drops the Target Role, a new search starts with neither, and the Target Role turns check that
+Resume Match pools on the role and still ranks by the resume.
 
     uv run python -m eval.run_chat_dialogue
 """
@@ -37,12 +39,19 @@ TURNS = [
     # first, so no earlier search's Job Filters can carry into it
     ("Show me data engineering jobs that match my resume, remote only", "resume_match", None,
      {"is_remote": True}, _has("data")),
+    # Job Search extracts the Target Role too, only so that it carries over
     ("Find me data engineer jobs in Toronto", "job_search", _has("data engineer", "toronto"),
-     {"location": "Toronto"}, None),
-    ("What about Vancouver?", "job_search", _has("data engineer", "vancouver"), {"location": "Vancouver"}, None),
+     {"location": "Toronto"}, _has("data engineer")),
+    ("What about Vancouver?", "job_search", _has("data engineer", "vancouver"), {"location": "Vancouver"},
+     _has("data engineer")),
     ("Any remote ones?", "job_search", _has("data engineer", "vancouver", "remote"),
-     {"location": "Vancouver", "is_remote": True}, None),
-    ("Find jobs that match my resume", "resume_match", None, {}, None),
+     {"location": "Vancouver", "is_remote": True}, _has("data engineer")),
+    # a Job Search's Target Role and Job Filters carry over into a Resume Match follow-up
+    ("Which of these match my resume?", "resume_match", None,
+     {"location": "Vancouver", "is_remote": True}, _has("data engineer")),
+    ("Any role is fine", "resume_match", None, {"location": "Vancouver", "is_remote": True}, None),
+    # a new, unrelated search starts with no Job Filters and no Target Role
+    ("New search: find jobs anywhere that match my resume", "resume_match", None, {}, None),
     ("Which of those are senior roles in Toronto?", "resume_match", None,
      {"location": "Toronto", "level": "senior"}, None),
     ("What was my most recent job?", "resume_lookup", None, {}, None),

@@ -28,9 +28,10 @@ class IntentDecision(BaseModel):
     filters: JobFilters = Field(default_factory=JobFilters, description=(
         "Hard constraints on job postings for job_search and resume_match; empty otherwise."))
     target_role: str | None = Field(None, description=(
-        "The kind of role the user restricts resume_match results to, as short text such as "
-        "'data engineering'. Not a skill list and not a seniority level (that is filters.level). "
-        "null when unstated, and null for every other intent."))
+        "The kind of role the user restricts job_search or resume_match results to, as short text "
+        "such as 'data engineering'; carried over from earlier turns of the same search like filters. "
+        "Not a skill list and not a seniority level (that is filters.level). "
+        "null when unstated or dropped, and null for every other intent."))
 
     @field_validator("filters", mode="before")
     @classmethod

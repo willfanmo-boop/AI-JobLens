@@ -43,12 +43,20 @@ filters (job_search and resume_match only; leave them all null for other intents
   drops it.
 - A new, unrelated search starts with no filters.
 
-target_role (resume_match only; null for every other intent):
-- The KIND of role the user restricts results to, as short text: "data engineering jobs that match my
-  resume" -> "data engineering", "which product manager roles fit me?" -> "product management".
+target_role (job_search and resume_match only; null for every other intent):
+- The KIND of role the user restricts results to, as short text: "data engineering jobs in Toronto"
+  -> "data engineering", "data engineering jobs that match my resume" -> "data engineering",
+  "which product manager roles fit me?" -> "product management".
 - It is a kind of role, not a skill list ("Python and SQL jobs" has none) and not a seniority level
   ("senior jobs" sets filters.level, not target_role).
-- null when the user names no kind of role ("jobs that match my resume", "remote ones that fit me").
+- It carries over like the filters: when the latest message refines or follows up on the previous
+  search, keep the previous turn's target_role (shown as `resolved` below), even when the intent
+  switches between job_search and resume_match: after "data engineering jobs in Toronto",
+  "which of these match my resume?" keeps target_role "data engineering" and location Toronto, and
+  "what about Vancouver?" keeps the target_role and changes only the location.
+  A newly named kind of role replaces it; "any role is fine" / "forget the role" drops it (null).
+- A new, unrelated search starts with no target_role.
+- Otherwise null when the user names no kind of role ("jobs that match my resume", "remote ones that fit me").
 
 Conversation (oldest first; `resolved` is how each assistant turn was handled):
 {transcript}"""
@@ -66,7 +74,7 @@ def format_transcript(messages: Sequence[BaseMessage]) -> str:
             lines.append(f"Assistant: {text}")
             if r := m.additional_kwargs.get("retrieval"):
                 lines.append(f"  resolved: intent={r.get('intent')}, search_query={r.get('search_query')!r}, "
-                             f"filters={r.get('filters') or {}}")
+                             f"filters={r.get('filters') or {}}, target_role={r.get('target_role')!r}")
     return "\n".join(lines)
 
 

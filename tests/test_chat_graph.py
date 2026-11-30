@@ -188,6 +188,15 @@ def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
     assert transcript.strip().endswith("the question")
 
 
+def test_classifier_sees_each_earlier_turn_s_resolved_target_role():
+    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {
+        "intent": "job_search", "search_query": "data engineering jobs in Toronto",
+        "filters": {"location": "Toronto"}, "target_role": "data engineering", "job_ids": ["1"]}})
+    history = [HumanMessage(content="data engineering jobs in Toronto"), prev]
+    _, classifier, *_ = _run(IntentDecision(intent="resume_match", search_query="q"), history=history)
+    assert "target_role='data engineering'" in format_transcript(classifier.seen)
+
+
 RESUME = ActiveResume(id="r1", content=RESUME_MD)
 
 
@@ -254,6 +263,18 @@ def test_target_role_is_recorded_for_the_turn_and_shown_in_the_answer_context():
     assert resolved == {"intent": "resume_match", "search_query": "data engineering jobs that match my resume",
                         "filters": {"is_remote": True}, "target_role": "data engineering", "job_ids": ["1"]}
     assert "Target Role applied: data engineering" in _context_text(llm)
+
+
+def test_job_search_with_a_target_role_queries_with_the_search_query_and_no_pool_step():
+    d = IntentDecision(intent="job_search", search_query="data engineering jobs in Toronto",
+                       filters=JobFilters(location="Toronto"), target_role="data engineering")
+    out, _, retriever, llm, _ = _run(d)
+    # the Target Role is only recorded so it can carry over; retrieval is the usual Job Search
+    assert retriever.job_calls == [("data engineering jobs in Toronto", JobFilters(location="Toronto"),
+                                    CFG["job_search"], None)]
+    assert out["messages"][-1].additional_kwargs["retrieval"]["target_role"] == "data engineering"
+    # the answer model must not be told a Target Role restricted these results
+    assert "Target Role applied" not in _context_text(llm)
 
 
 def test_target_role_is_dropped_for_intents_it_does_not_apply_to():
