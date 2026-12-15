@@ -281,3 +281,12 @@ def test_target_role_is_dropped_for_intents_it_does_not_apply_to():
     d = IntentDecision(intent="market_analysis", search_query="how many data jobs?", target_role="data engineering")
     out, *_ = _run(d)
     assert out["messages"][-1].additional_kwargs["retrieval"]["target_role"] is None
+
+
+def test_job_postings_are_numbered_from_one_in_the_answer_context_and_recorded_in_display_order():
+    d = IntentDecision(intent="job_search", search_query="backend jobs")
+    out, _, _, llm, _ = _run(d, retriever=FakeRetriever(jobs=[_job("7", "Backend Engineer"), _job("9", "Go Developer")]))
+    context = _context_text(llm)
+    assert "[1] Backend Engineer" in context and "[2] Go Developer" in context
+    assert context.index("[1] Backend Engineer") < context.index("[2] Go Developer")
+    assert out["messages"][-1].additional_kwargs["retrieval"]["job_ids"] == ["7", "9"]

@@ -20,9 +20,9 @@ from typing import Protocol
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
+from langgraph.types import Send
 
-from core.graph.filters import JobFilters
-from core.graph.state import ChatContext, ChatState, IntentDecision, JobHit
+from core.graph.state import ChatContext, ChatState, IntentDecision, JobHit, Task, TaskInput, TaskResult
 from core.ingest.resume_markdown import resume_match_query
 from core.retrieval_config import RetrievalSettings, load_retrieval_config
 
@@ -65,21 +65,38 @@ class AnswerModel(Protocol):
 MarketFn = Callable[[str], Awaitable[str]]
 
 
-def render_jobs(hits: list[JobHit]) -> str:
+def render_jobs(hits: list[JobHit], start: int = 1) -> str:
+    """Job Postings numbered from `start`, so numbering can continue across Tasks."""
     if not hits:
         return "No matching job postings found."
     return "\n\n".join(
         f"[{i}] {h.title} | {h.company or 'unknown company'} | {h.location or 'location n/a'}"
         f" | remote: {h.is_remote} | level: {h.level or 'n/a'} | job_id: {h.job_id}\n"
         f"URL: {h.url or 'n/a'}\n{h.text}"
-        for i, h in enumerate(hits, 1))
+        for i, h in enumerate(hits, start))
 
 
-def _no_resume_reply(ctx: ChatContext) -> dict | None:
+def render_result(result: TaskResult, start: int = 1) -> str:
+    """One Task's retrieved context for the answer model; its Job Postings are numbered from `start`."""
+    if result.jobs is not None:
+        text = render_jobs(result.jobs, start)
+        if result.target_role_shortfall:
+            text = (f"Only these {len(result.jobs)} job postings satisfy the Target Role and Job Filters; "
+                    f"say so, and do not suggest other roles.\n\n{text}")
+        return text
+    if result.snippets is not None:
+        return "\n\n".join(f"[section: {s.section or 'n/a'} | entry: {s.entry or 'n/a'}]\n{s.text}"
+                             for s in result.snippets) or "No matching snippets in the resume."
+    return result.market or ""
+
+
+def _no_resume_reply(task: Task, ctx: ChatContext) -> TaskResult | None:
     if ctx.resume is not None:
         return None
-    return {"reply": RESUME_PROCESSING if ctx.resume_processing else NO_RESUME,
-            "results": "", "last_job_ids": []}
+    return TaskResult(task=task, reply=RESUME_PROCESSING if ctx.resume_processing else NO_RESUME)
+
+
+RetrievalFn = Callable[[Task, ChatContext], Awaitable[TaskResult]]
 
 
 def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn,
@@ -91,80 +108,78 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         # a Target Role restricts Job Postings, so it means nothing for the other Intents (ADR 0004);
         # only Resume Match retrieval uses it, Job Search keeps it just to record it
         target_role = d.target_role if d.intent in ("job_search", "resume_match") else None
-        return {"intent": d.intent, "search_query": d.search_query, "filters": d.filters,
-                "target_role": target_role, "reply": None, "results": "", "last_job_ids": []}
+        return {"task": Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
+                             target_role=target_role)}
 
-    async def _jobs(query: str, filters: JobFilters, settings: RetrievalSettings, ctx: ChatContext,
-                    job_ids: list[str] | None = None) -> dict:
-        hits = await ctx.retriever.search_jobs(query, filters, settings, job_ids=job_ids)
-        return {"results": render_jobs(hits), "last_job_ids": [h.job_id for h in hits]}
+    async def job_search(task: Task, ctx: ChatContext) -> TaskResult:
+        jobs = await ctx.retriever.search_jobs(task.search_query, task.filters, cfg["job_search"])
+        return TaskResult(task=task, jobs=jobs)
 
-    async def job_search(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-        return await _jobs(state["search_query"], state["filters"], cfg["job_search"], runtime.context)
-
-    async def resume_match(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-        ctx = runtime.context
-        if (early := _no_resume_reply(ctx)) is not None:
+    async def resume_match(task: Task, ctx: ChatContext) -> TaskResult:
+        if (early := _no_resume_reply(task, ctx)) is not None:
             return early
         settings = cfg["resume_match"]
         query = resume_match_query(ctx.resume.content)
-        if not (target_role := state.get("target_role")):
-            return await _jobs(query, state["filters"], settings, ctx)
+        if not task.target_role:
+            return TaskResult(task=task, jobs=await ctx.retriever.search_jobs(query, task.filters, settings))
         # Target Role: a Job Search style search on the role text picks a candidate pool of N
         # postings, then the Resume ranks only inside it; the role never enters the Resume query
         pool_settings = replace(cfg["job_search"], k=settings.pool_size, pool_size=None)
-        pool = await ctx.retriever.search_jobs(target_role, state["filters"], pool_settings)
+        pool = await ctx.retriever.search_jobs(task.target_role, task.filters, pool_settings)
         if not pool:
-            return {"results": render_jobs([]), "last_job_ids": []}
-        out = await _jobs(query, state["filters"], settings, ctx, job_ids=[h.job_id for h in pool])
-        if 0 < (n := len(out["last_job_ids"])) < settings.k:
-            # never relax the Target Role to fill the list; say why it is short instead
-            out["results"] = (f"Only these {n} job postings satisfy the Target Role and Job Filters; "
-                              f"say so, and do not suggest other roles.\n\n{out['results']}")
-        return out
+            return TaskResult(task=task, jobs=[])
+        jobs = await ctx.retriever.search_jobs(query, task.filters, settings, job_ids=[h.job_id for h in pool])
+        # never relax the Target Role to fill the list; generate says why it is short instead
+        return TaskResult(task=task, jobs=jobs, target_role_shortfall=0 < len(jobs) < settings.k)
 
-    async def resume_lookup(state: ChatState, runtime: Runtime[ChatContext]) -> dict:
-        ctx = runtime.context
-        if (early := _no_resume_reply(ctx)) is not None:
+    async def resume_lookup(task: Task, ctx: ChatContext) -> TaskResult:
+        if (early := _no_resume_reply(task, ctx)) is not None:
             return early
-        snippets = await ctx.retriever.search_resume(state["search_query"], cfg["resume_lookup"])
-        text = "\n\n".join(f"[section: {s.section or 'n/a'} | entry: {s.entry or 'n/a'}]\n{s.text}"
-                           for s in snippets)
-        return {"results": text or "No matching snippets in the resume."}
+        return TaskResult(task=task, snippets=await ctx.retriever.search_resume(task.search_query,
+                                                                                cfg["resume_lookup"]))
 
-    async def market_analysis(state: ChatState) -> dict:
-        return {"results": await market(state["search_query"])}
+    async def market_analysis(task: Task, ctx: ChatContext) -> TaskResult:
+        return TaskResult(task=task, market=await market(task.search_query))
+
+    def retrieval_node(fn: RetrievalFn):
+        # a retrieval node sees only the one Task it was sent, never the turn state
+        async def node(state: TaskInput, runtime: Runtime[ChatContext]) -> dict:
+            return {"result": await fn(state["task"], runtime.context)}
+        return node
 
     async def generate(state: ChatState) -> dict:
-        resolved = {"intent": state["intent"], "search_query": state["search_query"],
-                    "filters": state["filters"].model_dump(exclude_none=True),
-                    "target_role": state.get("target_role"),
-                    "job_ids": state.get("last_job_ids", [])}
-        if state.get("reply"):
-            content = state["reply"]
+        result = state["result"]
+        task = result.task
+        shown = [h.job_id for h in result.jobs or []]
+        resolved = {"intent": task.intent, "search_query": task.search_query,
+                    "filters": task.filters.model_dump(exclude_none=True),
+                    "target_role": task.target_role, "job_ids": shown}
+        if result.reply:
+            content = result.reply
         else:
-            guide = _INTENT_GUIDE[state["intent"]].format(today=f"{date.today():%Y-%m-%d}")
+            guide = _INTENT_GUIDE[task.intent].format(today=f"{date.today():%Y-%m-%d}")
             filters = resolved["filters"]
             # only Resume Match retrieval applies the Target Role; Job Search just records it
-            applied_role = resolved["target_role"] if state["intent"] == "resume_match" else None
+            applied_role = task.target_role if task.intent == "resume_match" else None
             context = (f"Retrieved context for the latest user message.\n{guide}\n"
                        + (f"Target Role applied: {applied_role}\n" if applied_role else "")
                        + (f"Job filters applied: {filters}\n" if filters else "")
-                       + f"\n{state['results']}")
+                       + f"\n{render_result(result, start=1)}")
             messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],
                         SystemMessage(content=context)]
             content = (await llm.ainvoke(messages)).content
-        return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})]}
+        return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
+                "last_job_ids": shown}
 
     g = StateGraph(ChatState, context_schema=ChatContext)
     g.add_node("classify_intent", classify_intent)
-    for name, node in (("job_search", job_search), ("resume_match", resume_match),
-                       ("resume_lookup", resume_lookup), ("market_analysis", market_analysis)):
-        g.add_node(name, node)
+    for name, fn in (("job_search", job_search), ("resume_match", resume_match),
+                     ("resume_lookup", resume_lookup), ("market_analysis", market_analysis)):
+        g.add_node(name, retrieval_node(fn))
         g.add_edge(name, "generate")
     g.add_node("generate", generate)
     g.add_edge(START, "classify_intent")
-    g.add_conditional_edges("classify_intent", lambda s: s["intent"],
+    g.add_conditional_edges("classify_intent", lambda s: [Send(s["task"].intent, {"task": s["task"]})],
                             ["job_search", "resume_match", "resume_lookup", "market_analysis"])
     g.add_edge("generate", END)
     return g.compile()

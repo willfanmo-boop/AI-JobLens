@@ -44,17 +44,42 @@ class IntentDecision(BaseModel):
     def _blank_means_no_target_role(cls, value):
         return value.strip() or None if value is not None else None
 
-class ChatState(TypedDict, total=False):
-    messages: Annotated[list[AnyMessage], add_messages]
+@dataclass(frozen=True)
+class Task:
+    """One part of a message a single Intent answers (GLOSSARY: Task): a retrieval node's inputs."""
     intent: Intent
     search_query: str
     filters: JobFilters
-    target_role: str | None
-    # rendered retrieval output handed to generate
-    results: str
-    # set by a retrieval node to answer without the LLM (no resume, still processing)
-    reply: str | None
-    # job ids shown in this turn ("show me more like the second one", later)
+    # only Resume Match retrieval applies it; Job Search keeps it just to record it (ADR 0004)
+    target_role: str | None = None
+
+
+@dataclass
+class TaskResult:
+    """What a retrieval node found for one Task, unrendered; generate renders and numbers it."""
+    task: Task
+    # Job Search / Resume Match: the Job Postings found, best first
+    jobs: list[JobHit] | None = None
+    # Resume Lookup: Resume snippets in document order
+    snippets: list[ResumeSnippet] | None = None
+    # Market Analysis: the statistics text
+    market: str | None = None
+    # answer this Task without the LLM (no Active Resume, Resume still processing)
+    reply: str | None = None
+    # Resume Match with a Target Role found fewer than k postings and must say so, not relax the role
+    target_role_shortfall: bool = False
+
+
+class TaskInput(TypedDict):
+    """What a retrieval node receives: one Task, not the turn state."""
+    task: Task
+
+
+class ChatState(TypedDict, total=False):
+    messages: Annotated[list[AnyMessage], add_messages]
+    task: Task
+    result: TaskResult
+    # Shown Job Postings of this turn, in display order
     last_job_ids: list[str]
 
 
