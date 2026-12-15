@@ -71,7 +71,7 @@ The category of a Task that decides which retrieval path answers it: Resume Look
 _Avoid_: route, tool choice
 
 **Unanswered Part**:
-A part of a user's message that no Task covers, such as one that depends on another Task's results. The reply names it and asks the user to send it on its own.
+A part of a user's message that the reply does not answer: either it depends on another Task's results, or it is a Task beyond the most one reply answers. The reply names it and asks the user to send it on its own.
 _Avoid_: ignored part, leftover
 
 **Resume Lookup**:
