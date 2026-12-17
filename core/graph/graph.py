@@ -24,7 +24,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
-from core.graph.state import ChatContext, ChatState, MessageDecision, JobHit, Task, TaskInput, TaskResult
+from core.graph.state import (ChatContext, ChatState, MessageDecision, JobHit, Task, TaskInput, TaskResult,
+                              UnansweredPart)
 from core.ingest.resume_markdown import resume_match_query
 from core.retrieval_config import RetrievalSettings, load_retrieval_config
 
@@ -124,14 +125,24 @@ def _section(result: TaskResult, start: int) -> str:
             + f"\n{render_result(result, start)}")
 
 
-def answer_context(results: list[TaskResult]) -> str:
-    """The answer model's context: one section per Task, Job Postings numbered across sections."""
+def _unanswered_section(unanswered: Sequence[UnansweredPart]) -> str:
+    parts = "\n".join(f"- {u.text}" for u in unanswered)
+    return ("=== Unanswered Parts ===\n"
+            "These parts of the message were not answered. After the answer, name each of them and ask the "
+            f"user to send it on its own, separately, so it can be answered.\n{parts}")
+
+
+def answer_context(results: list[TaskResult], unanswered: Sequence[UnansweredPart] = ()) -> str:
+    """The answer model's context: one section per Task, Job Postings numbered across sections, then
+    the Unanswered Parts, if any, as the final section."""
     sections, start = [], 1
     for i, result in enumerate(results, 1):
         body = _section(result, start)
         start += len(result.jobs or [])
         sections.append(body if len(results) == 1
                          else f"=== Part {i} of {len(results)}: {result.task.search_query} ===\n{body}")
+    if unanswered:
+        sections.append(_unanswered_section(unanswered))
     return "Retrieved context for the latest user message.\n" + "\n\n".join(sections)
 
 
@@ -145,7 +156,8 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         # only Resume Match retrieval uses it, Job Search keeps it just to record it
         return {"tasks": [Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
                                target_role=d.target_role if d.intent in ("job_search", "resume_match") else None)
-                          for d in decision.tasks]}
+                          for d in decision.tasks],
+                "unanswered": [UnansweredPart(text=u.text, reason="dependent") for u in decision.unanswered]}
 
     async def job_search(task: Task, ctx: ChatContext) -> TaskResult:
         jobs = await ctx.retriever.search_jobs(task.search_query, task.filters, cfg["job_search"])
@@ -186,14 +198,18 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
     async def generate(state: ChatState) -> dict:
         results = [r for _, r in state.get("results", [])]
         shown = [h.job_id for r in results for h in r.jobs or []]
-        resolved = {"tasks": [_resolved_task(r.task) for r in results], "job_ids": shown}
+        unanswered = state.get("unanswered", [])
+        resolved = {"tasks": [_resolved_task(r.task) for r in results],
+                    "unanswered": [{"text": u.text, "reason": u.reason} for u in unanswered],
+                    "job_ids": shown}
         replies = [r.reply for r in results if r.reply]
-        if results and len(replies) == len(results):
-            # every Task has a fixed reply (no Resume yet): no LLM call, and each reply said once
+        if results and len(replies) == len(results) and not unanswered:
+            # every Task has a fixed reply (no Resume yet) and nothing is left to name: no LLM call,
+            # and each reply said once
             content = "\n\n".join(dict.fromkeys(replies))
         else:
             messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],
-                        SystemMessage(content=answer_context(results))]
+                        SystemMessage(content=answer_context(results, unanswered))]
             content = (await llm.ainvoke(messages)).content
         return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
                 "last_job_ids": shown}

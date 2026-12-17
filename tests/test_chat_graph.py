@@ -10,7 +10,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from core.graph.classify import format_transcript
 from core.graph.filters import JobFilters
 from core.graph.graph import build_chat_graph
-from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
+from core.graph.state import (ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision,
+                              UnansweredPartDecision)
 from core.retrieval_config import load_retrieval_config
 
 CFG = load_retrieval_config()
@@ -182,7 +183,7 @@ def test_answer_records_how_the_turn_was_resolved_for_follow_ups():
     resolved = _turn_record(out)
     assert resolved == {"tasks": [{"intent": "job_search", "search_query": "go jobs in Toronto",
                                    "filters": {"location": "Toronto"}, "target_role": None}],
-                        "job_ids": ["7"]}
+                        "unanswered": [], "job_ids": ["7"]}
 
 
 def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
@@ -272,7 +273,7 @@ def test_target_role_is_recorded_for_the_turn_and_shown_in_the_answer_context():
     assert resolved == {"tasks": [{"intent": "resume_match",
                                    "search_query": "data engineering jobs that match my resume",
                                    "filters": {"is_remote": True}, "target_role": "data engineering"}],
-                        "job_ids": ["1"]}
+                        "unanswered": [], "job_ids": ["1"]}
     assert "Target Role applied: data engineering" in _context_text(llm)
 
 
@@ -427,4 +428,42 @@ def test_a_message_classified_into_no_tasks_still_gets_an_answer_without_retriev
     assert not retriever.job_calls and not retriever.resume_calls and not market.questions
     assert len(llm.calls) == 1
     assert out["messages"][-1].content == "answer"
-    assert _turn_record(out) == {"tasks": [], "job_ids": []}
+    assert _turn_record(out) == {"tasks": [], "unanswered": [], "job_ids": []}
+
+
+def _resume_match_with_a_dependent_part():
+    # "jobs that match my resume, and which skills do those jobs require most?"
+    return MessageDecision(
+        tasks=[TaskDecision(intent="resume_match", search_query="jobs that match my resume")],
+        unanswered=[UnansweredPartDecision(text="which skills do those jobs require most?")])
+
+
+def test_the_turn_record_stores_each_dependent_part_with_reason_dependent():
+    out, *_ = _run(_resume_match_with_a_dependent_part(), resume=RESUME)
+    assert _turn_record(out)["unanswered"] == [
+        {"text": "which skills do those jobs require most?", "reason": "dependent"}]
+
+
+def test_dependent_parts_are_listed_last_in_the_answer_context_to_be_named_and_sent_separately():
+    _, _, _, llm, _ = _run(_resume_match_with_a_dependent_part(), resume=RESUME)
+    context = str(llm.calls[0][-1].content)
+    section = context[context.index("Unanswered Parts"):]
+    assert "which skills do those jobs require most?" in section
+    assert "send" in section.lower() and "separately" in section.lower()
+    # after the retrieved Job Postings, as the final section
+    assert context.index("https://jobs.example/7") < context.index("Unanswered Parts")
+
+
+def test_a_message_with_no_dependent_parts_has_no_unanswered_parts_section():
+    _, _, _, llm, _ = _run(TaskDecision(intent="job_search", search_query="backend jobs"))
+    assert "Unanswered Parts" not in _context_text(llm)
+
+
+def test_dependent_parts_still_reach_the_answer_llm_when_every_task_has_a_fixed_reply():
+    # no Active Resume: the Resume Match Task has a fixed reply, but the dependent part must be named
+    out, _, retriever, llm, _ = _run(_resume_match_with_a_dependent_part())
+    assert not retriever.job_calls
+    assert len(llm.calls) == 1
+    context = str(llm.calls[0][-1].content)
+    assert "upload your resume" in context.lower()
+    assert "which skills do those jobs require most?" in context

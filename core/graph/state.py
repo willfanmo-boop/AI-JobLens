@@ -46,11 +46,27 @@ class TaskDecision(BaseModel):
         return value.strip() or None if value is not None else None
 
 
+class UnansweredPartDecision(BaseModel):
+    """A part of the latest message that depends on another Task's results (GLOSSARY: Unanswered Part)."""
+    text: str = Field(description="That part of the latest user message, as short text.")
+
+
 class MessageDecision(BaseModel):
-    """classify_intent's structured output: the latest message split into Tasks (ADR 0005)."""
+    """classify_intent's structured output: the latest message split into Tasks, plus the parts that
+    depend on another Task's results and so become Unanswered Parts (ADR 0005)."""
     tasks: list[TaskDecision] = Field(description=(
         "Every independent part of the latest user message, in message order, one Task each; "
         "the same intent may appear more than once."))
+    unanswered: list[UnansweredPartDecision] = Field(default_factory=list, description=(
+        "Parts of the latest user message that need another Task's results to be answered "
+        "(\"which skills do those jobs require most?\" about the jobs another Task finds); "
+        "they are not Tasks. Empty when there are none."))
+
+    @field_validator("unanswered", mode="before")
+    @classmethod
+    def _null_means_no_unanswered_parts(cls, value):
+        # function-calling models may send null for an empty list
+        return [] if value is None else value
 
 
 @dataclass(frozen=True)
@@ -79,6 +95,17 @@ class TaskResult:
     target_role_shortfall: bool = False
 
 
+UnansweredReason = Literal["dependent", "over_limit"]
+
+
+@dataclass(frozen=True)
+class UnansweredPart:
+    """A part of the message the reply does not answer, and why (GLOSSARY: Unanswered Part, ADR 0005):
+    `dependent` (decided by the classifier) or `over_limit` (decided by code)."""
+    text: str
+    reason: UnansweredReason
+
+
 class TaskInput(TypedDict):
     """What a retrieval node receives: one Task and its position in the message, not the turn state."""
     index: int
@@ -94,6 +121,7 @@ def _in_task_order(left: list[tuple[int, TaskResult]],
 class ChatState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
     tasks: list[Task]
+    unanswered: list[UnansweredPart]
     # (Task index, result), kept in Task order
     results: Annotated[list[tuple[int, TaskResult]], _in_task_order]
     # Shown Job Postings of this turn, in display order
