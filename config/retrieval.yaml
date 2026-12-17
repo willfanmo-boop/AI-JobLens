@@ -28,3 +28,10 @@ resume_lookup:
   dense: 0.7
   sparse: 0.3
   k: 3
+
+# The answer step (ADR 0005), not a retrieval Intent. batch_size N: at most N Tasks per answer
+# LLM call (batches run in parallel). task_limit: Tasks beyond it are not retrieved and become
+# over_limit Unanswered Parts. UNVALIDATED defaults from the ADR.
+answer:
+  batch_size: 5
+  task_limit: 15

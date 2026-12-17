@@ -7,13 +7,16 @@ START -> classify_intent -+-> resume_lookup   -+
 
 classify_intent splits the latest message into Tasks; one Send per Task fans out to that
 Task's Intent node, so all Tasks retrieve in parallel, and generate answers every Task in
-one reply. The LLM only classifies and writes the final answer; which retrieval runs, and
+one reply: in batches of at most N Tasks, one answer call each, run in parallel and joined in
+Task order. Tasks beyond the hard limit are not retrieved and become Unanswered Parts. The
+LLM only classifies and writes the final answer; which retrieval runs, and
 with what query, is fixed per Intent. Resume Match always uses the Active Resume itself as
 the query. Dependencies (classifier, answer LLM, market statistics) are injected so the
 graph can be compiled once at startup; per-request ones come in ChatContext.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import date
@@ -27,7 +30,7 @@ from langgraph.types import Send
 from core.graph.state import (ChatContext, ChatState, MessageDecision, JobHit, Task, TaskInput, TaskResult,
                               UnansweredPart)
 from core.ingest.resume_markdown import resume_match_query
-from core.retrieval_config import RetrievalSettings, load_retrieval_config
+from core.retrieval_config import AnswerSettings, RetrievalSettings, load_answer_config, load_retrieval_config
 
 # messages of the conversation the answer model sees
 ANSWER_HISTORY = 10
@@ -132,32 +135,58 @@ def _unanswered_section(unanswered: Sequence[UnansweredPart]) -> str:
             f"user to send it on its own, separately, so it can be answered.\n{parts}")
 
 
-def answer_context(results: list[TaskResult], unanswered: Sequence[UnansweredPart] = ()) -> str:
-    """The answer model's context: one section per Task, Job Postings numbered across sections, then
-    the Unanswered Parts, if any, as the final section."""
-    sections, start = [], 1
-    for i, result in enumerate(results, 1):
+def _batch_note(batch: int, batches: int, first_part: int, last_part: int) -> str:
+    """Tells one answer batch where its piece sits in a reply written by several parallel calls (ADR 0005)."""
+    note = (f"This reply is written in {batches} pieces, by separate writers, joined in order; "
+            f"you write piece {batch}, Parts {first_part} to {last_part}. ")
+    if batch == 1:
+        note += "This is the start of the reply: write its opening."
+    else:
+        note += ("It continues a reply that is already under way: do not greet the user or write an "
+                 f"opening, and begin directly with Part {first_part}.")
+    if batch < batches:
+        note += " Later parts follow in the next piece, so do not write a closing or a summary."
+    return note
+
+
+def answer_context(results: list[TaskResult], unanswered: Sequence[UnansweredPart] = (), *,
+                   first_part: int = 1, total_parts: int | None = None, start: int = 1,
+                   batch: int = 1, batches: int = 1) -> str:
+    """One answer call's context: one section per Task, Job Postings numbered across sections from
+    `start`, then the Unanswered Parts, if any, as the final section. With several batches, `results`
+    are Parts `first_part`.. of `total_parts`, and a note says which piece of the reply this call writes."""
+    total = total_parts if total_parts is not None else len(results)
+    sections = []
+    for i, result in enumerate(results, first_part):
         body = _section(result, start)
         start += len(result.jobs or [])
-        sections.append(body if len(results) == 1
-                         else f"=== Part {i} of {len(results)}: {result.task.search_query} ===\n{body}")
+        sections.append(body if total == 1
+                        else f"=== Part {i} of {total}: {result.task.search_query} ===\n{body}")
     if unanswered:
         sections.append(_unanswered_section(unanswered))
-    return "Retrieved context for the latest user message.\n" + "\n\n".join(sections)
+    head = "Retrieved context for the latest user message.\n"
+    if batches > 1:
+        head += _batch_note(batch, batches, first_part, first_part + len(results) - 1) + "\n\n"
+    return head + "\n\n".join(sections)
 
 
 def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn,
-                     config: dict[str, RetrievalSettings] | None = None):
+                     config: dict[str, RetrievalSettings] | None = None, answer: AnswerSettings | None = None):
     cfg = config or load_retrieval_config()
+    answer_cfg = answer or load_answer_config()
 
     async def classify_intent(state: ChatState) -> dict:
         decision = await classify(state["messages"])
         # a Target Role restricts Job Postings, so it means nothing for the other Intents (ADR 0004);
         # only Resume Match retrieval uses it, Job Search keeps it just to record it
-        return {"tasks": [Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
-                               target_role=d.target_role if d.intent in ("job_search", "resume_match") else None)
-                          for d in decision.tasks],
-                "unanswered": [UnansweredPart(text=u.text, reason="dependent") for u in decision.unanswered]}
+        tasks = [Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
+                      target_role=d.target_role if d.intent in ("job_search", "resume_match") else None)
+                 for d in decision.tasks]
+        # Tasks beyond the hard limit are not retrieved; their Search Query is what the reply names
+        kept, over = tasks[:answer_cfg.task_limit], tasks[answer_cfg.task_limit:]
+        return {"tasks": kept,
+                "unanswered": [UnansweredPart(text=u.text, reason="dependent") for u in decision.unanswered]
+                              + [UnansweredPart(text=t.search_query, reason="over_limit") for t in over]}
 
     async def job_search(task: Task, ctx: ChatContext) -> TaskResult:
         jobs = await ctx.retriever.search_jobs(task.search_query, task.filters, cfg["job_search"])
@@ -195,6 +224,12 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
             return {"results": [(state["index"], await fn(state["task"], runtime.context))]}
         return node
 
+    async def answer_batch(history: list[BaseMessage], results: list[TaskResult],
+                           unanswered: Sequence[UnansweredPart], **position) -> str:
+        messages = [SystemMessage(content=SYSTEM_PROMPT), *history,
+                    SystemMessage(content=answer_context(results, unanswered, **position))]
+        return (await llm.ainvoke(messages)).content
+
     async def generate(state: ChatState) -> dict:
         results = [r for _, r in state.get("results", [])]
         shown = [h.job_id for r in results for h in r.jobs or []]
@@ -207,10 +242,21 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
             # every Task has a fixed reply (no Resume yet) and nothing is left to name: no LLM call,
             # and each reply said once
             content = "\n\n".join(dict.fromkeys(replies))
-        else:
-            messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],
-                        SystemMessage(content=answer_context(results, unanswered))]
-            content = (await llm.ainvoke(messages)).content
+            return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
+                    "last_job_ids": shown}
+        # batches of at most N Tasks, in Task order, one answer call each, all in parallel (ADR 0005);
+        # each batch's first Job Posting number is known from the earlier batches before generation
+        n = answer_cfg.batch_size
+        batches = [results[i:i + n] for i in range(0, len(results), n)] or [[]]
+        history = state["messages"][-ANSWER_HISTORY:]
+        calls, start = [], 1
+        for b, batch in enumerate(batches, 1):
+            # only the last batch names the Unanswered Parts
+            calls.append(answer_batch(history, batch, unanswered if b == len(batches) else (),
+                                      first_part=(b - 1) * n + 1, total_parts=len(results), start=start,
+                                      batch=b, batches=len(batches)))
+            start += sum(len(r.jobs or []) for r in batch)
+        content = "\n\n".join(await asyncio.gather(*calls))
         return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
                 "last_job_ids": shown}
 
