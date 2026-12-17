@@ -8,7 +8,7 @@ from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryRespons
 from core.graph.retrieval import MilvusRetriever
 from core.graph.state import ActiveResume, ChatContext
 from core.rag.resume_indexer import owner_id
-from db.crud import get_session, save_history, delete_session, get_all_sessions, get_resume, get_latest_resume
+from db.crud import get_session, save_history, delete_session, delete_all_sessions, get_all_sessions, get_resume, get_latest_resume
 from db.session import get_db
 from api.deps import Identity,get_identity
 
@@ -88,10 +88,8 @@ async def list_sessions(db: AsyncSession = Depends(get_db), identity = Depends(g
 
 @router.delete("/sessions")
 async def clear_all_sessions(db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):
-    sessions = await get_all_sessions(db, identity)
-    for session in sessions:
-        session_id = session.id
-        await delete_session(session_id, db, identity)
+    deleted = await delete_all_sessions(db, identity)
+    return {"message": f"{deleted} sessions cleared"}
 
 
 @router.get("/{session_id}/history", response_model=HistoryResponse)

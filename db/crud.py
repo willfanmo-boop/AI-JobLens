@@ -215,6 +215,15 @@ async def delete_session(session_id: str, db: AsyncSession, identity: Identity |
     await db.commit()
     return True
 
+async def delete_all_sessions(db: AsyncSession, identity: Identity) -> int:
+    """One DELETE statement for every Session the identity owns. Deleting them
+    one by one with commits in between expires the loaded rows, and touching an
+    expired attribute in async code raises MissingGreenlet."""
+    owner = Session.anon_id == identity.anon_id if identity.anon_id else Session.user_id == identity.user_id
+    result = await db.execute(delete(Session).where(owner))
+    await db.commit()
+    return result.rowcount
+
 # ── resume  ──────────────────────────────────────────────────────────────────────
 def _resume_owner(identity: Identity):
     return Resume.anon_id == identity.anon_id if identity.anon_id else Resume.user_id == identity.user_id
