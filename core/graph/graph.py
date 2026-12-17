@@ -1,12 +1,14 @@
-"""The chat assistant as an explicit intent-routed StateGraph (ADR 0001).
+"""The chat assistant as an explicit intent-routed StateGraph (ADR 0001, ADR 0005).
 
 START -> classify_intent -+-> resume_lookup   -+
                           +-> job_search      -+
                           +-> resume_match    -+-> generate -> END
                           +-> market_analysis -+
 
-The LLM only classifies and writes the final answer; which retrieval runs, and with
-what query, is fixed per Intent. Resume Match always uses the Active Resume itself as
+classify_intent splits the latest message into Tasks; one Send per Task fans out to that
+Task's Intent node, so all Tasks retrieve in parallel, and generate answers every Task in
+one reply. The LLM only classifies and writes the final answer; which retrieval runs, and
+with what query, is fixed per Intent. Resume Match always uses the Active Resume itself as
 the query. Dependencies (classifier, answer LLM, market statistics) are injected so the
 graph can be compiled once at startup; per-request ones come in ChatContext.
 """
@@ -22,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 from langgraph.types import Send
 
-from core.graph.state import ChatContext, ChatState, IntentDecision, JobHit, Task, TaskInput, TaskResult
+from core.graph.state import ChatContext, ChatState, MessageDecision, JobHit, Task, TaskInput, TaskResult
 from core.ingest.resume_markdown import resume_match_query
 from core.retrieval_config import RetrievalSettings, load_retrieval_config
 
@@ -38,6 +40,8 @@ SYSTEM_PROMPT = (
     "You are a professional AI Career Assistant helping users with job postings, their resume and "
     "the job market.\n"
     "Answer the latest user message using ONLY the retrieved context given for it below. "
+    "When the context is split into parts, answer every part, in order, each in its own short section, "
+    "and keep the job posting numbers [n] as given. "
     "Never invent job postings, companies, numbers or resume details that are not in the context. "
     "If the context does not answer the question, say so.\n"
     "When recommending a job posting, give its title, company, location and URL."
@@ -55,7 +59,7 @@ _INTENT_GUIDE = {
 
 
 class Classifier(Protocol):
-    async def __call__(self, messages: Sequence[BaseMessage]) -> IntentDecision: ...
+    async def __call__(self, messages: Sequence[BaseMessage]) -> MessageDecision: ...
 
 
 class AnswerModel(Protocol):
@@ -99,17 +103,49 @@ def _no_resume_reply(task: Task, ctx: ChatContext) -> TaskResult | None:
 RetrievalFn = Callable[[Task, ChatContext], Awaitable[TaskResult]]
 
 
+def _resolved_task(task: Task) -> dict:
+    """How one Task was resolved, as the turn record and the classifier transcript show it."""
+    return {"intent": task.intent, "search_query": task.search_query,
+            "filters": task.filters.model_dump(exclude_none=True), "target_role": task.target_role}
+
+
+def _section(result: TaskResult, start: int) -> str:
+    """One Task's part of the answer context; its Job Postings are numbered from `start`."""
+    task = result.task
+    if result.reply:
+        return f"No context was retrieved for this part. Tell the user exactly this:\n{result.reply}"
+    guide = _INTENT_GUIDE[task.intent].format(today=f"{date.today():%Y-%m-%d}")
+    filters = task.filters.model_dump(exclude_none=True)
+    # only Resume Match retrieval applies the Target Role; Job Search just records it
+    applied_role = task.target_role if task.intent == "resume_match" else None
+    return (f"{guide}\n"
+            + (f"Target Role applied: {applied_role}\n" if applied_role else "")
+            + (f"Job filters applied: {filters}\n" if filters else "")
+            + f"\n{render_result(result, start)}")
+
+
+def answer_context(results: list[TaskResult]) -> str:
+    """The answer model's context: one section per Task, Job Postings numbered across sections."""
+    sections, start = [], 1
+    for i, result in enumerate(results, 1):
+        body = _section(result, start)
+        start += len(result.jobs or [])
+        sections.append(body if len(results) == 1
+                         else f"=== Part {i} of {len(results)}: {result.task.search_query} ===\n{body}")
+    return "Retrieved context for the latest user message.\n" + "\n\n".join(sections)
+
+
 def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn,
                      config: dict[str, RetrievalSettings] | None = None):
     cfg = config or load_retrieval_config()
 
     async def classify_intent(state: ChatState) -> dict:
-        d = await classify(state["messages"])
+        decision = await classify(state["messages"])
         # a Target Role restricts Job Postings, so it means nothing for the other Intents (ADR 0004);
         # only Resume Match retrieval uses it, Job Search keeps it just to record it
-        target_role = d.target_role if d.intent in ("job_search", "resume_match") else None
-        return {"task": Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
-                             target_role=target_role)}
+        return {"tasks": [Task(intent=d.intent, search_query=d.search_query, filters=d.filters,
+                               target_role=d.target_role if d.intent in ("job_search", "resume_match") else None)
+                          for d in decision.tasks]}
 
     async def job_search(task: Task, ctx: ChatContext) -> TaskResult:
         jobs = await ctx.retriever.search_jobs(task.search_query, task.filters, cfg["job_search"])
@@ -144,29 +180,20 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
     def retrieval_node(fn: RetrievalFn):
         # a retrieval node sees only the one Task it was sent, never the turn state
         async def node(state: TaskInput, runtime: Runtime[ChatContext]) -> dict:
-            return {"result": await fn(state["task"], runtime.context)}
+            return {"results": [(state["index"], await fn(state["task"], runtime.context))]}
         return node
 
     async def generate(state: ChatState) -> dict:
-        result = state["result"]
-        task = result.task
-        shown = [h.job_id for h in result.jobs or []]
-        resolved = {"intent": task.intent, "search_query": task.search_query,
-                    "filters": task.filters.model_dump(exclude_none=True),
-                    "target_role": task.target_role, "job_ids": shown}
-        if result.reply:
-            content = result.reply
+        results = [r for _, r in state.get("results", [])]
+        shown = [h.job_id for r in results for h in r.jobs or []]
+        resolved = {"tasks": [_resolved_task(r.task) for r in results], "job_ids": shown}
+        replies = [r.reply for r in results if r.reply]
+        if results and len(replies) == len(results):
+            # every Task has a fixed reply (no Resume yet): no LLM call, and each reply said once
+            content = "\n\n".join(dict.fromkeys(replies))
         else:
-            guide = _INTENT_GUIDE[task.intent].format(today=f"{date.today():%Y-%m-%d}")
-            filters = resolved["filters"]
-            # only Resume Match retrieval applies the Target Role; Job Search just records it
-            applied_role = task.target_role if task.intent == "resume_match" else None
-            context = (f"Retrieved context for the latest user message.\n{guide}\n"
-                       + (f"Target Role applied: {applied_role}\n" if applied_role else "")
-                       + (f"Job filters applied: {filters}\n" if filters else "")
-                       + f"\n{render_result(result, start=1)}")
             messages = [SystemMessage(content=SYSTEM_PROMPT), *state["messages"][-ANSWER_HISTORY:],
-                        SystemMessage(content=context)]
+                        SystemMessage(content=answer_context(results))]
             content = (await llm.ainvoke(messages)).content
         return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
                 "last_job_ids": shown}
@@ -179,7 +206,13 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         g.add_edge(name, "generate")
     g.add_node("generate", generate)
     g.add_edge(START, "classify_intent")
-    g.add_conditional_edges("classify_intent", lambda s: [Send(s["task"].intent, {"task": s["task"]})],
-                            ["job_search", "resume_match", "resume_lookup", "market_analysis"])
+
+    def fan_out(state: ChatState):
+        # a message with no Task still gets an answer, from generate without retrieved context
+        return ([Send(t.intent, {"index": i, "task": t}) for i, t in enumerate(state["tasks"])]
+                or "generate")
+
+    g.add_conditional_edges("classify_intent", fan_out,
+                            ["job_search", "resume_match", "resume_lookup", "market_analysis", "generate"])
     g.add_edge("generate", END)
     return g.compile()

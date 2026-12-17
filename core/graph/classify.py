@@ -1,4 +1,5 @@
-"""classify_intent: one structured-output call -> {intent, search_query, filters, target_role}."""
+"""classify_intent: one structured-output call -> the latest message's Tasks, each
+{intent, search_query, filters, target_role} (ADR 0005)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -6,7 +7,7 @@ from collections.abc import Sequence
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
-from core.graph.state import IntentDecision
+from core.graph.state import MessageDecision
 
 CLASSIFIER_MODEL = "gpt-4o-mini"
 # earlier messages shown to the classifier, besides the latest one
@@ -14,6 +15,16 @@ HISTORY_MESSAGES = 6
 _MAX_ANSWER_CHARS = 300
 
 CLASSIFY_PROMPT = """You route a job-seeker's latest message in a career-assistant chat.
+
+Tasks:
+- Split the latest message into Tasks: one per independent part, in message order. Most messages have
+  exactly one. "what was my last job, and are there backend jobs in Toronto?" has two (resume_lookup,
+  then job_search). The same intent may appear more than once: "backend jobs in Toronto and data jobs
+  in Vancouver" is two job_search Tasks, each with its own location.
+- Each Task gets its own intent, search_query, filters and target_role, per the rules below.
+- A constraint belongs only to the part it is stated in: in "remote backend jobs and data jobs in
+  Toronto", only the first Task is remote. Apply it to several Tasks only when the user clearly means
+  it for all of them ("remote backend or data jobs", "...both remote").
 
 Intents:
 - resume_lookup: questions about the user's OWN background, skills or experience ("what was my last job?").
@@ -23,8 +34,8 @@ Intents:
 - market_analysis: statistics over many postings: counts, shares, most common skills, salaries,
   trends, which cities/companies hire most.
 
-search_query:
-- If the latest message stands on its own, copy it verbatim.
+search_query (each Task's part of the latest message):
+- If the part stands on its own, copy it verbatim.
 - If it depends on earlier turns ("what about Vancouver?", "any remote ones?", "and for seniors?"),
   rewrite it into a self-contained request using ONLY words that appear in the conversation.
   Keep every content word of the latest message ("remote", "senior", a city) and do not add synonyms,
@@ -37,7 +48,7 @@ filters (job_search and resume_match only; leave them all null for other intents
 - location: a city/region the user restricts to. is_remote: true for remote-only, false for onsite-only.
   level: entry (junior, new grad, intern), mid, or senior (incl. staff, lead, principal).
 - Set a filter only when the user states that constraint, in the latest message or an earlier turn of
-  the SAME search. When the latest message refines the previous search, keep the previous turn's
+  the SAME search. When the latest message refines a previous search, keep that search's Task's
   filters (shown as `resolved` below) and apply the change: a new location replaces the old one,
   "any remote ones?" adds is_remote=true and keeps the location, "anywhere" / "forget the location"
   drops it.
@@ -49,8 +60,8 @@ target_role (job_search and resume_match only; null for every other intent):
   "which product manager roles fit me?" -> "product management".
 - It is a kind of role, not a skill list ("Python and SQL jobs" has none) and not a seniority level
   ("senior jobs" sets filters.level, not target_role).
-- It carries over like the filters: when the latest message refines or follows up on the previous
-  search, keep the previous turn's target_role (shown as `resolved` below), even when the intent
+- It carries over like the filters: when the latest message refines or follows up on a previous
+  search, keep that search's Task's target_role (shown as `resolved` below), even when the intent
   switches between job_search and resume_match: after "data engineering jobs in Toronto",
   "which of these match my resume?" keeps target_role "data engineering" and location Toronto, and
   "what about Vancouver?" keeps the target_role and changes only the location.
@@ -58,7 +69,7 @@ target_role (job_search and resume_match only; null for every other intent):
 - A new, unrelated search starts with no target_role.
 - Otherwise null when the user names no kind of role ("jobs that match my resume", "remote ones that fit me").
 
-Conversation (oldest first; `resolved` is how each assistant turn was handled):
+Conversation (oldest first; `resolved` lists how each Task of an assistant turn was handled):
 {transcript}"""
 
 
@@ -73,14 +84,16 @@ def format_transcript(messages: Sequence[BaseMessage]) -> str:
                 text = text[:_MAX_ANSWER_CHARS] + " ..."
             lines.append(f"Assistant: {text}")
             if r := m.additional_kwargs.get("retrieval"):
-                lines.append(f"  resolved: intent={r.get('intent')}, search_query={r.get('search_query')!r}, "
-                             f"filters={r.get('filters') or {}}, target_role={r.get('target_role')!r}")
+                # turns saved before Tasks (ADR 0005) recorded a single Task inline
+                for t in r.get("tasks", [r]):
+                    lines.append(f"  resolved: intent={t.get('intent')}, search_query={t.get('search_query')!r}, "
+                                 f"filters={t.get('filters') or {}}, target_role={t.get('target_role')!r}")
     return "\n".join(lines)
 
 
 class LLMClassifier:
     def __init__(self, model: str = CLASSIFIER_MODEL):
-        self._llm = ChatOpenAI(model=model, temperature=0).with_structured_output(IntentDecision, method="function_calling")
+        self._llm = ChatOpenAI(model=model, temperature=0).with_structured_output(MessageDecision, method="function_calling")
 
-    async def __call__(self, messages: Sequence[BaseMessage]) -> IntentDecision:
+    async def __call__(self, messages: Sequence[BaseMessage]) -> MessageDecision:
         return await self._llm.ainvoke(CLASSIFY_PROMPT.format(transcript=format_transcript(messages)))

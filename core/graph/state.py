@@ -14,8 +14,9 @@ from core.retrieval_config import RetrievalSettings
 Intent = Literal["resume_lookup", "job_search", "resume_match", "market_analysis"]
 
 
-class IntentDecision(BaseModel):
-    """classify_intent's structured output (GLOSSARY: Intent, Search Query, Job Filter, Target Role)."""
+class TaskDecision(BaseModel):
+    """One Task of classify_intent's structured output (GLOSSARY: Task, Intent, Search Query, Job Filter,
+    Target Role)."""
     intent: Intent = Field(description=(
         "resume_lookup: about the user's own background, answered only from their resume. "
         "job_search: job postings matching criteria stated in the conversation. "
@@ -23,8 +24,8 @@ class IntentDecision(BaseModel):
         "market_analysis: statistics across job postings (counts, distributions, common skills, "
         "salaries, trends)."))
     search_query: str = Field(description=(
-        "The latest user message verbatim if it stands on its own; otherwise that message completed "
-        "ONLY with words from earlier turns. Never add synonyms or new terms."))
+        "This Task's part of the latest user message, verbatim if it stands on its own; otherwise that "
+        "part completed ONLY with words from earlier turns. Never add synonyms or new terms."))
     filters: JobFilters = Field(default_factory=JobFilters, description=(
         "Hard constraints on job postings for job_search and resume_match; empty otherwise."))
     target_role: str | None = Field(None, description=(
@@ -43,6 +44,14 @@ class IntentDecision(BaseModel):
     @classmethod
     def _blank_means_no_target_role(cls, value):
         return value.strip() or None if value is not None else None
+
+
+class MessageDecision(BaseModel):
+    """classify_intent's structured output: the latest message split into Tasks (ADR 0005)."""
+    tasks: list[TaskDecision] = Field(description=(
+        "Every independent part of the latest user message, in message order, one Task each; "
+        "the same intent may appear more than once."))
+
 
 @dataclass(frozen=True)
 class Task:
@@ -71,14 +80,22 @@ class TaskResult:
 
 
 class TaskInput(TypedDict):
-    """What a retrieval node receives: one Task, not the turn state."""
+    """What a retrieval node receives: one Task and its position in the message, not the turn state."""
+    index: int
     task: Task
+
+
+def _in_task_order(left: list[tuple[int, TaskResult]],
+                   right: list[tuple[int, TaskResult]]) -> list[tuple[int, TaskResult]]:
+    # retrieval nodes finish in any order; results stay in message order
+    return sorted(left + right, key=lambda pair: pair[0])
 
 
 class ChatState(TypedDict, total=False):
     messages: Annotated[list[AnyMessage], add_messages]
-    task: Task
-    result: TaskResult
+    tasks: list[Task]
+    # (Task index, result), kept in Task order
+    results: Annotated[list[tuple[int, TaskResult]], _in_task_order]
     # Shown Job Postings of this turn, in display order
     last_job_ids: list[str]
 

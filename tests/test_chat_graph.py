@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from core.graph.classify import format_transcript
 from core.graph.filters import JobFilters
 from core.graph.graph import build_chat_graph
-from core.graph.state import ActiveResume, ChatContext, IntentDecision, JobHit, ResumeSnippet
+from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.retrieval_config import load_retrieval_config
 
 CFG = load_retrieval_config()
@@ -32,7 +32,10 @@ Built the billing service.
 
 # 这个类的作用是模拟一个分类器，它会根据传入的决策返回一个固定的意图决策对象，并记录它所看到的消息。
 class FakeClassifier:
-    def __init__(self, decision: IntentDecision):
+    def __init__(self, decision: TaskDecision | MessageDecision):
+        # a lone TaskDecision is a one-Task message
+        if isinstance(decision, TaskDecision):
+            decision = MessageDecision(tasks=[decision])
         self.decision, self.seen = decision, None
 
     async def __call__(self, messages):
@@ -96,8 +99,13 @@ def _context_text(llm):
     return "\n".join(str(m.content) for m in llm.calls[0])
 
 
+def _turn_record(out):
+    """How the turn was resolved, as recorded on its answer for follow-ups."""
+    return out["messages"][-1].additional_kwargs["retrieval"]
+
+
 def test_job_search_uses_search_query_filters_and_job_search_weights():
-    d = IntentDecision(intent="job_search", search_query="go jobs in Toronto",
+    d = TaskDecision(intent="job_search", search_query="go jobs in Toronto",
                        filters=JobFilters(location="Toronto"))
     out, _, retriever, llm, _ = _run(d)
     [(query, filters, settings, job_ids)] = retriever.job_calls
@@ -110,7 +118,7 @@ def test_job_search_uses_search_query_filters_and_job_search_weights():
 
 
 def test_resume_match_always_queries_with_the_active_resume_not_the_question():
-    d = IntentDecision(intent="resume_match", search_query="find jobs that match my resume",
+    d = TaskDecision(intent="resume_match", search_query="find jobs that match my resume",
                        filters=JobFilters(is_remote=True))
     _, _, retriever, _, _ = _run(d, resume=ActiveResume(id="r1", content=RESUME_MD))
     # without a Target Role: one Resume search, unrestricted
@@ -126,26 +134,26 @@ def test_resume_match_always_queries_with_the_active_resume_not_the_question():
 
 @pytest.mark.parametrize("intent", ["resume_match", "resume_lookup"])
 def test_without_a_resume_asks_for_an_upload_and_skips_retrieval_and_llm(intent):
-    out, _, retriever, llm, _ = _run(IntentDecision(intent=intent, search_query="q"))
+    out, _, retriever, llm, _ = _run(TaskDecision(intent=intent, search_query="q"))
     assert not retriever.job_calls and not retriever.resume_calls and not llm.calls
     assert "upload" in out["messages"][-1].content.lower()
 
 
 @pytest.mark.parametrize("intent", ["resume_match", "resume_lookup"])
 def test_while_the_first_resume_is_processing_says_so(intent):
-    out, _, retriever, llm, _ = _run(IntentDecision(intent=intent, search_query="q"), processing=True)
+    out, _, retriever, llm, _ = _run(TaskDecision(intent=intent, search_query="q"), processing=True)
     assert not retriever.job_calls and not retriever.resume_calls and not llm.calls
     assert "processing" in out["messages"][-1].content.lower()
 
 
 def test_processing_upload_does_not_hide_an_existing_active_resume():
-    d = IntentDecision(intent="resume_match", search_query="q")
+    d = TaskDecision(intent="resume_match", search_query="q")
     _, _, retriever, llm, _ = _run(d, resume=ActiveResume(id="r1", content=RESUME_MD), processing=True)
     assert retriever.job_calls and llm.calls
 
 
 def test_resume_lookup_searches_the_resume_with_resume_lookup_weights():
-    d = IntentDecision(intent="resume_lookup", search_query="where did I work most recently?")
+    d = TaskDecision(intent="resume_lookup", search_query="where did I work most recently?")
     _, _, retriever, llm, _ = _run(d, resume=ActiveResume(id="r1", content=RESUME_MD))
     assert retriever.resume_calls == [("where did I work most recently?", CFG["resume_lookup"])]
     assert not retriever.job_calls
@@ -153,7 +161,7 @@ def test_resume_lookup_searches_the_resume_with_resume_lookup_weights():
 
 
 def test_market_analysis_passes_the_completed_question_to_market_statistics():
-    d = IntentDecision(intent="market_analysis", search_query="how many remote data engineer jobs are there?")
+    d = TaskDecision(intent="market_analysis", search_query="how many remote data engineer jobs are there?")
     _, _, retriever, llm, market = _run(d)
     assert market.questions == ["how many remote data engineer jobs are there?"]
     assert not retriever.job_calls
@@ -161,27 +169,28 @@ def test_market_analysis_passes_the_completed_question_to_market_statistics():
 
 
 def test_no_matching_jobs_still_goes_through_generate_with_an_empty_result():
-    d = IntentDecision(intent="job_search", search_query="underwater basket weaving")
+    d = TaskDecision(intent="job_search", search_query="underwater basket weaving")
     out, _, _, llm, _ = _run(d, retriever=FakeRetriever(jobs=[]))
     assert llm.calls and "No matching job postings" in _context_text(llm)
     assert out["last_job_ids"] == []
 
 
 def test_answer_records_how_the_turn_was_resolved_for_follow_ups():
-    d = IntentDecision(intent="job_search", search_query="go jobs in Toronto",
+    d = TaskDecision(intent="job_search", search_query="go jobs in Toronto",
                        filters=JobFilters(location="Toronto"))
     out, *_ = _run(d)
-    resolved = out["messages"][-1].additional_kwargs["retrieval"]
-    assert resolved == {"intent": "job_search", "search_query": "go jobs in Toronto",
-                        "filters": {"location": "Toronto"}, "target_role": None, "job_ids": ["7"]}
+    resolved = _turn_record(out)
+    assert resolved == {"tasks": [{"intent": "job_search", "search_query": "go jobs in Toronto",
+                                   "filters": {"location": "Toronto"}, "target_role": None}],
+                        "job_ids": ["7"]}
 
 
 def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
-    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {
+    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {"tasks": [{
         "intent": "job_search", "search_query": "data engineer jobs in Toronto",
-        "filters": {"location": "Toronto"}, "job_ids": ["1"]}})
+        "filters": {"location": "Toronto"}, "target_role": None}], "job_ids": ["1"]}})
     history = [HumanMessage(content="data engineer jobs in Toronto"), prev]
-    _, classifier, *_ = _run(IntentDecision(intent="job_search", search_query="q"), history=history)
+    _, classifier, *_ = _run(TaskDecision(intent="job_search", search_query="q"), history=history)
     transcript = format_transcript(classifier.seen)
     assert "data engineer jobs in Toronto" in transcript
     assert "'location': 'Toronto'" in transcript
@@ -189,11 +198,11 @@ def test_classifier_sees_previous_turns_with_their_resolved_query_and_filters():
 
 
 def test_classifier_sees_each_earlier_turn_s_resolved_target_role():
-    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {
+    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {"tasks": [{
         "intent": "job_search", "search_query": "data engineering jobs in Toronto",
-        "filters": {"location": "Toronto"}, "target_role": "data engineering", "job_ids": ["1"]}})
+        "filters": {"location": "Toronto"}, "target_role": "data engineering"}], "job_ids": ["1"]}})
     history = [HumanMessage(content="data engineering jobs in Toronto"), prev]
-    _, classifier, *_ = _run(IntentDecision(intent="resume_match", search_query="q"), history=history)
+    _, classifier, *_ = _run(TaskDecision(intent="resume_match", search_query="q"), history=history)
     assert "target_role='data engineering'" in format_transcript(classifier.seen)
 
 
@@ -201,7 +210,7 @@ RESUME = ActiveResume(id="r1", content=RESUME_MD)
 
 
 def _target_role_decision(**filters):
-    return IntentDecision(intent="resume_match", search_query="data engineering jobs that match my resume",
+    return TaskDecision(intent="resume_match", search_query="data engineering jobs that match my resume",
                           filters=JobFilters(**filters), target_role="data engineering")
 
 
@@ -259,34 +268,163 @@ def test_a_full_page_of_target_role_results_has_no_shortfall_note():
 def test_target_role_is_recorded_for_the_turn_and_shown_in_the_answer_context():
     retriever = FakeRetriever(job_responses=[[_job("1")], [_job("1")]])
     out, _, _, llm, _ = _run(_target_role_decision(is_remote=True), resume=RESUME, retriever=retriever)
-    resolved = out["messages"][-1].additional_kwargs["retrieval"]
-    assert resolved == {"intent": "resume_match", "search_query": "data engineering jobs that match my resume",
-                        "filters": {"is_remote": True}, "target_role": "data engineering", "job_ids": ["1"]}
+    resolved = _turn_record(out)
+    assert resolved == {"tasks": [{"intent": "resume_match",
+                                   "search_query": "data engineering jobs that match my resume",
+                                   "filters": {"is_remote": True}, "target_role": "data engineering"}],
+                        "job_ids": ["1"]}
     assert "Target Role applied: data engineering" in _context_text(llm)
 
 
 def test_job_search_with_a_target_role_queries_with_the_search_query_and_no_pool_step():
-    d = IntentDecision(intent="job_search", search_query="data engineering jobs in Toronto",
+    d = TaskDecision(intent="job_search", search_query="data engineering jobs in Toronto",
                        filters=JobFilters(location="Toronto"), target_role="data engineering")
     out, _, retriever, llm, _ = _run(d)
     # the Target Role is only recorded so it can carry over; retrieval is the usual Job Search
     assert retriever.job_calls == [("data engineering jobs in Toronto", JobFilters(location="Toronto"),
                                     CFG["job_search"], None)]
-    assert out["messages"][-1].additional_kwargs["retrieval"]["target_role"] == "data engineering"
+    assert _turn_record(out)["tasks"][0]["target_role"] == "data engineering"
     # the answer model must not be told a Target Role restricted these results
     assert "Target Role applied" not in _context_text(llm)
 
 
 def test_target_role_is_dropped_for_intents_it_does_not_apply_to():
-    d = IntentDecision(intent="market_analysis", search_query="how many data jobs?", target_role="data engineering")
+    d = TaskDecision(intent="market_analysis", search_query="how many data jobs?", target_role="data engineering")
     out, *_ = _run(d)
-    assert out["messages"][-1].additional_kwargs["retrieval"]["target_role"] is None
+    assert _turn_record(out)["tasks"][0]["target_role"] is None
 
 
 def test_job_postings_are_numbered_from_one_in_the_answer_context_and_recorded_in_display_order():
-    d = IntentDecision(intent="job_search", search_query="backend jobs")
+    d = TaskDecision(intent="job_search", search_query="backend jobs")
     out, _, _, llm, _ = _run(d, retriever=FakeRetriever(jobs=[_job("7", "Backend Engineer"), _job("9", "Go Developer")]))
     context = _context_text(llm)
     assert "[1] Backend Engineer" in context and "[2] Go Developer" in context
     assert context.index("[1] Backend Engineer") < context.index("[2] Go Developer")
-    assert out["messages"][-1].additional_kwargs["retrieval"]["job_ids"] == ["7", "9"]
+    assert _turn_record(out)["job_ids"] == ["7", "9"]
+
+
+def test_two_tasks_of_different_intents_each_retrieve_and_the_answer_llm_is_called_once():
+    d = MessageDecision(tasks=[
+        TaskDecision(intent="resume_lookup", search_query="what was my last job?"),
+        TaskDecision(intent="job_search", search_query="backend jobs in Toronto",
+                     filters=JobFilters(location="Toronto"), target_role="backend"),
+    ])
+    out, _, retriever, llm, _ = _run(d, resume=RESUME)
+    assert retriever.resume_calls == [("what was my last job?", CFG["resume_lookup"])]
+    assert retriever.job_calls == [("backend jobs in Toronto", JobFilters(location="Toronto"),
+                                    CFG["job_search"], None)]
+    assert len(llm.calls) == 1
+    context = _context_text(llm)
+    assert "Built billing." in context and "https://jobs.example/7" in context
+    assert out["messages"][-1].content == "answer"
+
+
+class SlowFirstRetriever(FakeRetriever):
+    """Answers each job search by its query; the first-sent Task's search finishes last."""
+
+    def __init__(self, by_query, slow_query):
+        super().__init__()
+        self.by_query, self.slow_query, self.finished = by_query, slow_query, []
+
+    async def search_jobs(self, query, filters, settings, job_ids=None):
+        self.job_calls.append((query, filters, settings, job_ids))
+        await asyncio.sleep(0.05 if query == self.slow_query else 0)
+        self.finished.append(query)
+        return self.by_query[query]
+
+
+def _two_searches():
+    return MessageDecision(tasks=[
+        TaskDecision(intent="job_search", search_query="backend jobs in Toronto",
+                     filters=JobFilters(location="Toronto")),
+        TaskDecision(intent="job_search", search_query="data jobs in Vancouver",
+                     filters=JobFilters(location="Vancouver"), target_role="data"),
+    ])
+
+
+def test_two_job_searches_with_different_locations_each_search_with_their_own_location():
+    _, _, retriever, llm, _ = _run(_two_searches())
+    assert sorted((q, f.location) for q, f, _, _ in retriever.job_calls) == [
+        ("backend jobs in Toronto", "Toronto"), ("data jobs in Vancouver", "Vancouver")]
+    assert len(llm.calls) == 1
+
+
+def test_job_postings_are_numbered_across_tasks_in_task_order_even_when_tasks_finish_out_of_order():
+    retriever = SlowFirstRetriever({
+        "backend jobs in Toronto": [_job("1", "Backend Engineer"), _job("2", "Go Developer")],
+        "data jobs in Vancouver": [_job("3", "Data Engineer"), _job("4", "ETL Developer")],
+    }, slow_query="backend jobs in Toronto")
+    out, _, _, llm, _ = _run(_two_searches(), retriever=retriever)
+    # the Vancouver search finished first, yet the Toronto Task keeps its place
+    assert retriever.finished == ["data jobs in Vancouver", "backend jobs in Toronto"]
+    context = _context_text(llm)
+    numbered = ["[1] Backend Engineer", "[2] Go Developer", "[3] Data Engineer", "[4] ETL Developer"]
+    positions = [context.index(n) for n in numbered]
+    assert positions == sorted(positions)
+    assert "[1] Data Engineer" not in context
+    assert out["last_job_ids"] == ["1", "2", "3", "4"]
+    assert _turn_record(out)["job_ids"] == ["1", "2", "3", "4"]
+
+
+def test_the_turn_record_lists_every_task():
+    out, *_ = _run(_two_searches())
+    assert _turn_record(out)["tasks"] == [
+        {"intent": "job_search", "search_query": "backend jobs in Toronto",
+         "filters": {"location": "Toronto"}, "target_role": None},
+        {"intent": "job_search", "search_query": "data jobs in Vancouver",
+         "filters": {"location": "Vancouver"}, "target_role": "data"},
+    ]
+
+
+def test_resume_match_without_a_resume_does_not_block_a_job_search_in_the_same_message():
+    d = MessageDecision(tasks=[
+        TaskDecision(intent="resume_match", search_query="jobs that match my resume"),
+        TaskDecision(intent="job_search", search_query="backend jobs in Toronto",
+                     filters=JobFilters(location="Toronto")),
+    ])
+    out, _, retriever, llm, _ = _run(d)
+    # only the Job Search retrieved; the Resume Match Task's upload message goes to the answer LLM
+    assert [q for q, *_ in retriever.job_calls] == ["backend jobs in Toronto"]
+    assert len(llm.calls) == 1
+    context = _context_text(llm)
+    assert "upload your resume" in context.lower() and "https://jobs.example/7" in context
+    assert out["messages"][-1].content == "answer"
+
+
+def test_when_every_task_has_a_fixed_reply_the_turn_answers_without_the_llm():
+    d = MessageDecision(tasks=[TaskDecision(intent="resume_match", search_query="jobs for me"),
+                               TaskDecision(intent="resume_lookup", search_query="my last job?")])
+    out, _, retriever, llm, _ = _run(d)
+    assert not llm.calls and not retriever.job_calls and not retriever.resume_calls
+    assert out["messages"][-1].content.lower().count("upload") == 1
+
+
+def test_classifier_sees_every_task_of_an_earlier_compound_turn_so_follow_ups_can_carry_over():
+    # e.g. "what about Vancouver?" after this turn refines its Job Search Task
+    first, _, _, _, _ = _run(MessageDecision(tasks=[
+        TaskDecision(intent="resume_lookup", search_query="what was my last job?"),
+        TaskDecision(intent="job_search", search_query="data engineering jobs in Toronto",
+                     filters=JobFilters(location="Toronto"), target_role="data engineering"),
+    ]), resume=RESUME)
+    history = first["messages"] + [HumanMessage(content="what about Vancouver?")]
+    transcript = format_transcript(history)
+    assert "intent=resume_lookup" in transcript and "'what was my last job?'" in transcript
+    assert ("intent=job_search, search_query='data engineering jobs in Toronto', "
+            "filters={'location': 'Toronto'}, target_role='data engineering'") in transcript
+
+
+def test_classifier_still_reads_single_intent_records_saved_before_tasks():
+    prev = AIMessage(content="Here are 5 jobs.", additional_kwargs={"retrieval": {
+        "intent": "job_search", "search_query": "data engineer jobs in Toronto",
+        "filters": {"location": "Toronto"}, "target_role": "data engineering", "job_ids": ["1"]}})
+    transcript = format_transcript([HumanMessage(content="data engineer jobs in Toronto"), prev])
+    assert ("intent=job_search, search_query='data engineer jobs in Toronto', "
+            "filters={'location': 'Toronto'}, target_role='data engineering'") in transcript
+
+
+def test_a_message_classified_into_no_tasks_still_gets_an_answer_without_retrieval():
+    out, _, retriever, llm, market = _run(MessageDecision(tasks=[]))
+    assert not retriever.job_calls and not retriever.resume_calls and not market.questions
+    assert len(llm.calls) == 1
+    assert out["messages"][-1].content == "answer"
+    assert _turn_record(out) == {"tasks": [], "job_ids": []}

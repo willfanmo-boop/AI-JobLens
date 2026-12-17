@@ -92,9 +92,11 @@ async def main() -> int:
             out = await graph.ainvoke({"messages": history[-10:]}, context=ctx)
             answer = out["messages"][-1]
             history.append(answer)
-            r = answer.additional_kwargs["retrieval"]
+            record = answer.additional_kwargs["retrieval"]
+            # every scripted turn is a single-Task message; its first Task is checked either way
+            r = record["tasks"][0] if record["tasks"] else {"intent": None, "search_query": "", "filters": {}}
 
-            problems = []
+            problems = [] if len(record["tasks"]) == 1 else [f"{len(record['tasks'])} tasks, expected 1"]
             if r["intent"] != intent:
                 problems.append(f"intent {r['intent']} != {intent}")
             if query_ok and not query_ok(r["search_query"]):
@@ -118,7 +120,7 @@ async def main() -> int:
 
             print(f"\nUSER: {message}")
             print(f"  intent={r['intent']}  search_query={r['search_query']!r}  filters={r['filters']}"
-                  f"  target_role={role!r}  jobs={len(r['job_ids'])}")
+                  f"  target_role={role!r}  jobs={len(record['job_ids'])}")
             print(f"  {'FAIL: ' + '; '.join(problems) if problems else 'ok'}")
             print("  ASSISTANT: " + answer.content[:400].replace("\n", "\n             "))
     finally:
