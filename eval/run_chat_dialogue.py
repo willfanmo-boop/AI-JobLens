@@ -6,7 +6,9 @@ Each turn prints the resolved intent / search_query / filters / target_role and 
 the Toronto -> Vancouver -> remote follow-ups check that query, filters and Target Role carry over,
 the "which of these match my resume?" follow-up checks they carry into Resume Match, "any role is
 fine" drops the Target Role, a new search starts with neither, and the Target Role turns check that
-Resume Match pools on the role and still ranks by the resume.
+Resume Match pools on the role and still ranks by the resume. A compound turn checks the message
+splits into one Task per part (ADR 0005), and "the second one" checks a positional reference
+resolves to the second Shown Job Posting of that compound reply, keeping its Task's filters.
 
     uv run python -m eval.run_chat_dialogue
 """
@@ -34,7 +36,12 @@ def _has(*words):
     return lambda q: all(w.lower() in q.lower() for w in words)
 
 
-# (message, intent, search_query check, expected filters, Target Role check)
+class SecondShownTitle:
+    """search_query check: contains the title of the second Shown Job Posting of the previous reply."""
+
+
+# a Task: (intent, search_query check, expected filters, Target Role check)
+# a turn: (message, Task) for a single-Task message, or (message, [Task, ...]) for a compound one
 TURNS = [
     # first, so no earlier search's Job Filters can carry into it
     ("Show me data engineering jobs that match my resume, remote only", "resume_match", None,
@@ -57,7 +64,37 @@ TURNS = [
     ("What was my most recent job?", "resume_lookup", None, {}, None),
     ("What are the most common skills in data engineer postings?", "market_analysis",
      _has("skills", "data engineer"), {}, None),
+    # a compound message: one Task per part, each with only its own Job Filters
+    ("What was my most recent job, and are there backend jobs in Toronto?",
+     [("resume_lookup", None, {}, None), ("job_search", _has("backend", "toronto"), {"location": "Toronto"},
+                                          _has("backend"))]),
+    # the second Shown Job Posting of that reply (the Resume Lookup showed none)
+    ("Tell me more about the second one", "job_search", SecondShownTitle, {"location": "Toronto"}, _has("backend")),
 ]
+
+
+def _tasks(turn) -> tuple[str, list[tuple]]:
+    message, *rest = turn
+    return message, rest[0] if isinstance(rest[0], list) else [tuple(rest)]
+
+
+def _check_task(r: dict, expected: tuple, prev_shown: list[dict]) -> list[str]:
+    intent, query_ok, filters, role_ok = expected
+    problems = []
+    if r["intent"] != intent:
+        problems.append(f"intent {r['intent']} != {intent}")
+    if query_ok is SecondShownTitle:
+        title = prev_shown[1]["title"] if len(prev_shown) > 1 else None
+        if not title or title.lower() not in r["search_query"].lower():
+            problems.append(f"search_query does not name the second shown posting {title!r}")
+    elif query_ok and not query_ok(r["search_query"]):
+        problems.append("search_query not completed as expected")
+    if r["filters"] != filters:
+        problems.append(f"filters {r['filters']} != {filters}")
+    role = r.get("target_role")
+    if (role_ok is None and role is not None) or (role_ok is not None and not (role and role_ok(role))):
+        problems.append(f"target_role {role!r} not as expected")
+    return problems
 
 
 class RecordingRetriever(MilvusRetriever):
@@ -84,29 +121,23 @@ async def main() -> int:
     retriever = RecordingRetriever(embedder, milvus, owner, resume_id)
     ctx = ChatContext(retriever=retriever, resume=ActiveResume(id=resume_id, content=md))
 
-    failures, history = 0, []
+    failures, history, prev_shown = 0, [], []
     try:
-        for message, intent, query_ok, filters, role_ok in TURNS:
+        for turn in TURNS:
+            message, expected = _tasks(turn)
             history.append(HumanMessage(content=message))
             n_queries = len(retriever.job_queries)
             out = await graph.ainvoke({"messages": history[-10:]}, context=ctx)
             answer = out["messages"][-1]
             history.append(answer)
             record = answer.additional_kwargs["retrieval"]
-            # every scripted turn is a single-Task message; its first Task is checked either way
-            r = record["tasks"][0] if record["tasks"] else {"intent": None, "search_query": "", "filters": {}}
+            tasks = record["tasks"]
 
-            problems = [] if len(record["tasks"]) == 1 else [f"{len(record['tasks'])} tasks, expected 1"]
-            if r["intent"] != intent:
-                problems.append(f"intent {r['intent']} != {intent}")
-            if query_ok and not query_ok(r["search_query"]):
-                problems.append("search_query not completed as expected")
-            if r["filters"] != filters:
-                problems.append(f"filters {r['filters']} != {filters}")
-            role = r.get("target_role")
-            if (role_ok is None and role is not None) or (role_ok is not None and not (role and role_ok(role))):
-                problems.append(f"target_role {role!r} not as expected")
-            if intent == "resume_match":
+            problems = [] if len(tasks) == len(expected) else [f"{len(tasks)} tasks, expected {len(expected)}"]
+            for r, e in zip(tasks, expected):
+                problems += _check_task(r, e, prev_shown)
+            if len(expected) == 1 and expected[0][0] == "resume_match" and tasks:
+                role = tasks[0].get("target_role")
                 q = retriever.job_queries[n_queries:]
                 # with a Target Role, the pool step queries the role text first
                 if role and (len(q) != 2 or q[0] != role):
@@ -117,11 +148,14 @@ async def main() -> int:
                         or "Jordan Smith" in ranking_query):
                     problems.append("resume_match did not query with the resume")
             failures += bool(problems)
+            # positional references mean the most recent reply that showed postings
+            prev_shown = record.get("shown_jobs") or prev_shown
 
             print(f"\nUSER: {message}")
-            print(f"  intent={r['intent']}  search_query={r['search_query']!r}  filters={r['filters']}"
-                  f"  target_role={role!r}  jobs={len(record['job_ids'])}")
-            print(f"  {'FAIL: ' + '; '.join(problems) if problems else 'ok'}")
+            for r in tasks:
+                print(f"  intent={r['intent']}  search_query={r['search_query']!r}  filters={r['filters']}"
+                      f"  target_role={r.get('target_role')!r}")
+            print(f"  jobs={len(record['job_ids'])}  {'FAIL: ' + '; '.join(problems) if problems else 'ok'}")
             print("  ASSISTANT: " + answer.content[:400].replace("\n", "\n             "))
     finally:
         await asyncio.to_thread(delete_resume_chunks, milvus, owner, [resume_id])
