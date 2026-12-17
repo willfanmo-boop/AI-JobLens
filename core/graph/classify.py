@@ -74,13 +74,37 @@ target_role (job_search and resume_match only; null for every other intent):
 - A new, unrelated search starts with no target_role.
 - Otherwise null when the user names no kind of role ("jobs that match my resume", "remote ones that fit me").
 
-Conversation (oldest first; `resolved` lists how each Task of an assistant turn was handled):
+References to shown job postings:
+- An assistant turn's `shown job postings` are the postings it presented, numbered as the user saw them.
+- A positional reference ("the second one", "the first job", "the last posting") means that position
+  in the list marked `the most recent list`, the latest turn that showed any postings; turns that
+  showed none (for example a resume_lookup answer) are skipped.
+- A descriptive reference ("the frontend one you showed first", "the Shopify posting") means the
+  posting in those lists whose title matches the description.
+- Resolve the reference in the Task it belongs to: put that posting's title into the search_query in
+  place of the reference ("tell me about the second one" -> "tell me about Frontend Developer"), and
+  keep the filters and target_role of the Task that showed it. The title counts as a word of the
+  conversation.
+
+Conversation (oldest first; `resolved` lists how each Task of an assistant turn was handled, and
+`shown job postings` the numbered postings it presented):
 {transcript}"""
 
 
+def _shown_jobs(m: BaseMessage) -> list[dict]:
+    """A reply's Shown Job Postings, in display order, as {job_id, title}."""
+    r = (m.additional_kwargs.get("retrieval") or {}) if isinstance(m, AIMessage) else {}
+    # turns saved before titles were recorded have only the ids
+    return r.get("shown_jobs") or [{"job_id": i, "title": None} for i in r.get("job_ids", [])]
+
+
 def format_transcript(messages: Sequence[BaseMessage]) -> str:
+    window = list(messages)[-(HISTORY_MESSAGES + 1):]
+    # positional references ("the second one") mean this reply's list, skipping replies that showed none
+    shown_by_message = [_shown_jobs(m) for m in window]
+    latest = next((i for i in reversed(range(len(window))) if shown_by_message[i]), None)
     lines = []
-    for m in list(messages)[-(HISTORY_MESSAGES + 1):]:
+    for i, (m, shown) in enumerate(zip(window, shown_by_message)):
         if isinstance(m, HumanMessage):
             lines.append(f"User: {m.content}")
         elif isinstance(m, AIMessage):
@@ -93,6 +117,11 @@ def format_transcript(messages: Sequence[BaseMessage]) -> str:
                 for t in r.get("tasks", [r]):
                     lines.append(f"  resolved: intent={t.get('intent')}, search_query={t.get('search_query')!r}, "
                                  f"filters={t.get('filters') or {}}, target_role={t.get('target_role')!r}")
+            if shown:
+                mark = " (the most recent list)" if i == latest else ""
+                lines.append(f"  shown job postings{mark}:")
+                lines += [f"    [{n}] job_id={j['job_id']} | {j.get('title') or 'title n/a'}"
+                          for n, j in enumerate(shown, 1)]
     return "\n".join(lines)
 
 

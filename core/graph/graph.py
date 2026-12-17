@@ -232,11 +232,15 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
 
     async def generate(state: ChatState) -> dict:
         results = [r for _, r in state.get("results", [])]
-        shown = [h.job_id for r in results for h in r.jobs or []]
+        # Shown Job Postings, numbered once across all Tasks
+        hits = [h for r in results for h in r.jobs or []]
+        shown = [h.job_id for h in hits]
         unanswered = state.get("unanswered", [])
         resolved = {"tasks": [_resolved_task(r.task) for r in results],
                     "unanswered": [{"text": u.text, "reason": u.reason} for u in unanswered],
-                    "job_ids": shown}
+                    "job_ids": shown,
+                    # titles let a later turn's classifier resolve "the second one" (GLOSSARY: Shown Job Postings)
+                    "shown_jobs": [{"job_id": h.job_id, "title": h.title} for h in hits]}
         replies = [r.reply for r in results if r.reply]
         if results and len(replies) == len(results) and not unanswered:
             # every Task has a fixed reply (no Resume yet) and nothing is left to name: no LLM call,
