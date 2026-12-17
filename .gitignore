@@ -21,8 +21,11 @@ ENV/
 
 # Project specific data and storage
 data/
-docs/
-.claude/
+
+# Claude Code: personal settings and third-party skills stay local
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+.claude/skills/
 
 # IDEs and Editors
 .idea/
@@ -37,3 +40,4 @@ eval/.ragas_cache/
 graphify-out/
 .agents/
 skills-lock.json
+floorplan/

@@ -1,0 +1,13 @@
+# Tests and dependencies
+
+## Tests run offline
+
+CI is `uv sync --locked` then `uv run pytest`, with no Milvus, MySQL, MinIO or OpenAI. Code reaches those through injected collaborators (graph dependencies at compile time, per-request ones in `ChatContext`), so a test passes fakes in their place. Extend the fakes already in `tests/test_chat_graph.py` (`FakeClassifier` and its siblings) before writing new ones.
+
+- A test that needs local-only data from `eval/data/` is guarded with `skipif` on the file's absence (pattern: `tests/test_frozen_baseline.py`).
+- Evaluation scoring is tested on fixed inputs by importing the scoring functions from the runner (`tests/test_target_role_eval.py`), never by calling a model.
+- A test module opens with a docstring naming what it pins and the ADR or issue behind it.
+
+## Dependencies
+
+Add with `uv add` (or `uv add --group eval` for eval-only packages) and commit `uv.lock` with it: CI installs `--locked` and fails on a stale lock. `pyproject.toml` pins uv to `>=0.12.6,<0.13`.
