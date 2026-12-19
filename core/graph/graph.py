@@ -72,7 +72,8 @@ class AnswerModel(Protocol):
 
 MarketFn = Callable[[str], Awaitable[str]]
 
-
+# 这边的输入是: 一个包含工作信息的列表,比如 [JobHit(job_id="123", title="Software Engineer", company="ABC Corp", location="New York", is_remote=False, level="Mid", url="http://example.com/job/123", text="Job description here.")]
+# 输出是 一个字符串,表示这些工作的市场分析结果,比如 "There are 10 job postings for Software Engineer in New York, with an average salary of $100,000."
 def render_jobs(hits: list[JobHit], start: int = 1) -> str:
     """Job Postings numbered from `start`, so numbering can continue across Tasks."""
     if not hits:
@@ -83,7 +84,8 @@ def render_jobs(hits: list[JobHit], start: int = 1) -> str:
         f"URL: {h.url or 'n/a'}\n{h.text}"
         for i, h in enumerate(hits, start))
 
-
+# 这边的输入是一个 TaskResult 对象,包含了任务的结果信息,比如 job postings 或 resume snippets. 
+# 输出是一个字符串,表示该任务的检索上下文,用于回答模型生成答案. 比如 "Retrieved context for the latest user message: [1] Software Engineer | ABC Corp | New York | remote: False | level: Mid | job_id: 123\nURL: http://example.com/job/123\nJob description here."
 def render_result(result: TaskResult, start: int = 1) -> str:
     """One Task's retrieved context for the answer model; its Job Postings are numbered from `start`."""
     if result.jobs is not None:
