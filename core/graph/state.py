@@ -13,7 +13,7 @@ from core.retrieval_config import RetrievalSettings
 
 Intent = Literal["resume_lookup", "job_search", "resume_match", "market_analysis"]
 
-
+# 这部分
 class TaskDecision(BaseModel):
     """One Task of classify_intent's structured output (GLOSSARY: Task, Intent, Search Query, Job Filter,
     Target Role)."""
@@ -50,7 +50,7 @@ class UnansweredPartDecision(BaseModel):
     """A part of the latest message that depends on another Task's results (GLOSSARY: Unanswered Part)."""
     text: str = Field(description="That part of the latest user message, as short text.")
 
-
+# 
 class MessageDecision(BaseModel):
     """classify_intent's structured output: the latest message split into Tasks, plus the parts that
     depend on another Task's results and so become Unanswered Parts (ADR 0005)."""
