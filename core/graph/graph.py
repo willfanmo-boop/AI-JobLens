@@ -8,7 +8,9 @@ START -> classify_intent -+-> resume_lookup   -+
 classify_intent splits the latest message into Tasks; one Send per Task fans out to that
 Task's Intent node, so all Tasks retrieve in parallel, and generate answers every Task in
 one reply: in batches of at most N Tasks, one answer call each, run in parallel and joined in
-Task order. Tasks beyond the hard limit are not retrieved and become Unanswered Parts. The
+Task order. Tasks beyond the hard limit are not retrieved and become Unanswered Parts; a
+dependent part whose text is the whole latest message is a classifier error (a message cannot
+depend on itself) and is dropped with a warning. The
 LLM only classifies and writes the final answer; which retrieval runs, and
 with what query, is fixed per Intent. Resume Match always uses the Active Resume itself as
 the query. Dependencies (classifier, answer LLM, market statistics) are injected so the
@@ -17,6 +19,8 @@ graph can be compiled once at startup; per-request ones come in ChatContext.
 from __future__ import annotations
 
 import asyncio
+import logging
+import unicodedata
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import date
@@ -31,6 +35,8 @@ from core.graph.state import (ChatContext, ChatState, MessageDecision, JobHit, T
                               UnansweredPart)
 from core.ingest.resume_markdown import resume_match_query
 from core.retrieval_config import AnswerSettings, RetrievalSettings, load_answer_config, load_retrieval_config
+
+log = logging.getLogger(__name__)
 
 # messages of the conversation the answer model sees
 ANSWER_HISTORY = 10
@@ -130,6 +136,24 @@ def _section(result: TaskResult, start: int) -> str:
             + f"\n{render_result(result, start)}")
 
 
+def _normalised(text: str) -> str:
+    """Text compared without case, whitespace or punctuation (ASCII or full-width)."""
+    return "".join(c for c in text.casefold()
+                   if not c.isspace() and not unicodedata.category(c).startswith("P"))
+
+
+def _dependent_parts(decision: MessageDecision, latest: str) -> list[UnansweredPart]:
+    """The classifier's dependent Unanswered Parts, minus any that is the whole latest message: an
+    Unanswered Part depends on another Task of the same message, so the whole message cannot be one."""
+    parts = []
+    for u in decision.unanswered:
+        if _normalised(u.text) == _normalised(latest):
+            log.warning("dropped a dependent Unanswered Part that is the whole message: %r", u.text)
+        else:
+            parts.append(UnansweredPart(text=u.text, reason="dependent"))
+    return parts
+
+
 def _unanswered_section(unanswered: Sequence[UnansweredPart]) -> str:
     parts = "\n".join(f"- {u.text}" for u in unanswered)
     return ("=== Unanswered Parts ===\n"
@@ -187,7 +211,7 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
         # Tasks beyond the hard limit are not retrieved; their Search Query is what the reply names
         kept, over = tasks[:answer_cfg.task_limit], tasks[answer_cfg.task_limit:]
         return {"tasks": kept,
-                "unanswered": [UnansweredPart(text=u.text, reason="dependent") for u in decision.unanswered]
+                "unanswered": _dependent_parts(decision, str(state["messages"][-1].content))
                               + [UnansweredPart(text=t.search_query, reason="over_limit") for t in over]}
 
     async def job_search(task: Task, ctx: ChatContext) -> TaskResult:

@@ -89,13 +89,14 @@ class FakeMarket:
 # Then it creates a chat context and passes messages to the graph for processing, returning the processing result along with various components useful for testing.
 # Return the output of the graph invocation along with the classifier, retriever, llm, and market for further inspection in tests
 # Out is the output of the graph invocation, classifier is the fake classifier used, retriever is the fake retriever used, llm is the fake LLM used, and market is the fake market used.
-def _run(decision, *, resume=None, processing=False, retriever=None, history=None, answer=None, llm=None):
+def _run(decision, *, resume=None, processing=False, retriever=None, history=None, answer=None, llm=None,
+         question="the question"):
     classifier, market = FakeClassifier(decision), FakeMarket()
     llm = llm or FakeLLM()
     retriever = retriever or FakeRetriever()
     graph = build_chat_graph(classify=classifier, llm=llm, market=market, answer=answer)
     ctx = ChatContext(retriever=retriever, resume=resume, resume_processing=processing)
-    messages = (history or []) + [HumanMessage(content="the question")]
+    messages = (history or []) + [HumanMessage(content=question)]
     out = asyncio.run(graph.ainvoke({"messages": messages}, context=ctx))
     return out, classifier, retriever, llm, market
 

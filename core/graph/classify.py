@@ -28,8 +28,9 @@ Tasks:
 - A part that needs the RESULTS of another part of the same message is NOT a Task. Put it in
   `unanswered` as short text instead: in "find jobs that match my resume, and which skills do those
   jobs require most?", "which skills do those jobs require most?" depends on the resume_match results,
-  so it goes to `unanswered`. A follow-up about results shown in an EARLIER turn is a normal Task.
-  Leave `unanswered` empty when no part depends on another.
+  so it goes to `unanswered`. Only a dependency on another part of the SAME message counts: a
+  follow-up about results shown in an EARLIER turn ("any others?", "which company is the fourth
+  one?") is a normal Task, never `unanswered`. Leave `unanswered` empty when no part depends on another.
 
 Intents:
 - resume_lookup: questions about the user's OWN background, skills or experience ("what was my last job?").

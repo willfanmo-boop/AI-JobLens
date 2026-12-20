@@ -1,6 +1,8 @@
 """A message of several Tasks, or of none: each Task retrieves on its own, Job Postings are numbered in Task order, and
-Dependent and over-limit parts become Unanswered Parts (#11)."""
+Dependent and over-limit parts become Unanswered Parts (#11); a dependent part that is the whole
+message is dropped, since a message cannot depend on itself (#21)."""
 import asyncio
+import logging
 
 from core.graph.filters import JobFilters
 from core.graph.state import MessageDecision, TaskDecision, UnansweredPartDecision
@@ -160,3 +162,32 @@ def test_a_message_classified_into_no_tasks_still_gets_an_answer_without_retriev
     assert len(llm.calls) == 1
     assert out["messages"][-1].content == "answer"
     assert _turn_record(out) == {"tasks": [], "unanswered": [], "job_ids": [], "shown_jobs": []}
+
+
+def _follow_up(unanswered_text):
+    """A lone follow-up the classifier turned into a Task and also, wrongly, into a dependent part."""
+    return MessageDecision(
+        tasks=[TaskDecision(intent="job_search", search_query="backend jobs in Toronto",
+                            filters=JobFilters(location="Toronto"), target_role="backend")],
+        unanswered=[UnansweredPartDecision(text=unanswered_text)])
+
+
+def test_a_dependent_part_that_is_the_whole_message_is_dropped_and_the_task_is_still_answered():
+    out, _, retriever, llm, _ = _run(_follow_up("Any others?"), question="any others")
+    assert [q for q, *_ in retriever.job_calls] == ["backend jobs in Toronto"]
+    assert "Unanswered Parts" not in _context_text(llm)
+    assert _turn_record(out)["unanswered"] == []
+
+
+def test_dropping_a_dependent_part_that_is_the_whole_message_logs_a_warning(caplog):
+    with caplog.at_level(logging.WARNING, logger="core.graph.graph"):
+        _run(_follow_up("还有别的推荐吗"), question="还有别的推荐吗？")
+    assert "还有别的推荐吗" in caplog.text
+
+
+def test_a_dependent_part_that_is_only_part_of_the_message_is_kept():
+    question = "find backend jobs in Toronto, and which skills do they need most?"
+    out, _, _, llm, _ = _run(_follow_up("which skills do they need most?"), question=question)
+    assert _turn_record(out)["unanswered"] == [
+        {"text": "which skills do they need most?", "reason": "dependent"}]
+    assert "which skills do they need most?" in _context_text(llm)

@@ -48,7 +48,8 @@ class TaskDecision(BaseModel):
 
 class UnansweredPartDecision(BaseModel):
     """A part of the latest message that depends on another Task's results (GLOSSARY: Unanswered Part)."""
-    text: str = Field(description="That part of the latest user message, as short text.")
+    text: str = Field(description=(
+        "That part of the latest user message, copied verbatim; never the whole message."))
 
 # 
 class MessageDecision(BaseModel):
@@ -58,9 +59,12 @@ class MessageDecision(BaseModel):
         "Every independent part of the latest user message, in message order, one Task each; "
         "the same intent may appear more than once."))
     unanswered: list[UnansweredPartDecision] = Field(default_factory=list, description=(
-        "Parts of the latest user message that need another Task's results to be answered "
-        "(\"which skills do those jobs require most?\" about the jobs another Task finds); "
-        "they are not Tasks. Empty when there are none."))
+        "Parts of the latest user message that need the results of another Task IN THE SAME MESSAGE "
+        "(in \"find backend jobs, and which skills do those jobs require most?\", the second part needs "
+        "the jobs the first part finds); they are not Tasks. A follow-up about results shown in an "
+        "earlier reply is never here: after a reply listed jobs, \"any others?\", \"are they all "
+        "backend roles?\" and \"which company is the fourth one?\" are each a normal Task and this "
+        "stays empty. Empty when there are none."))
 
     @field_validator("unanswered", mode="before")
     @classmethod
