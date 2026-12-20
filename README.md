@@ -1,108 +1,156 @@
 # AI Job Lens
 
-An AI-powered job search assistant. Scrapes job listings, indexes them (and your resume) into Milvus with hybrid dense + sparse search, and lets you chat with an assistant that searches jobs, finds the ones that fit your resume and answers job-market questions.
+A chat assistant for job seekers: it scrapes Job Postings, reads your Resume, and answers "which jobs fit me?", "find remote data engineering roles in Toronto" and "what skills are most in demand?" from real, retrieved data instead of the LLM's memory.
 
-## Features
+## Demo
 
-- **Job scraping** — fetch listings from job boards via [JobSpy](https://github.com/speedyapply/JobSpy) into MySQL, then index only new or changed postings into Milvus
-- **Multi-user accounts** — email/password registration and login (JWT), or use the app anonymously as a guest
-- **Resume ingestion** — upload a PDF/DOCX resume; it is parsed to Markdown by [MinerU](https://mineru.net) in the background, chunked and indexed. The previous resume keeps serving chat until the new one is ready
-- **Intent-routed chat** — an explicit LangGraph `StateGraph` classifies each message as job search, resume match, resume lookup or market analysis and runs a fixed retrieval path for it; chat history is persisted per user
-- **Hybrid retrieval** — BGE-M3 dense + sparse vectors in Milvus, fused with per-intent weights chosen on evaluation sets (`eval/RESULTS.md`)
-- **Market statistics** — counts, top skills, salary and trend questions are answered by deterministic pandas functions; the LLM only picks the operation
+One message can hold several questions. Each one becomes a Task with its own Intent, they are retrieved in parallel, and one reply answers them all (illustrative exchange, abbreviated):
 
-> **Note**: When a guest registers or logs in, their chat history and active resume move to the account. If the account already has an active resume, the account's resume is kept and the guest's is discarded.
+```text
+You:  Find remote data engineering jobs in Canada, and which of them fit my resume best?
+      Also, what are the most common skills in data engineering postings?
 
-## Tech Stack
+AI:   1. Job Search: remote data engineering in Canada
+         [1] Senior Data Engineer · Shopify · Remote (Canada) · https://...
+         [2] Data Engineer, Platform · Wealthsimple · Remote · https://...
+      2. Resume Match: data engineering roles that fit your Resume
+         [3] Data Engineer · RBC · Toronto · fits your Spark + Airflow pipeline work ...
+      3. Market Analysis: top skills across 214 non-expired data engineering postings
+         SQL 81% · Python 77% · Spark 43% · AWS 39% ...
 
-- **Backend**: FastAPI, LangChain, LangGraph, OpenAI
-- **Retrieval**: Milvus 2.6 (hybrid search), BGE-M3 embeddings (FlagEmbedding, Apple MPS)
-- **Storage**: MySQL (SQLAlchemy, async), MinIO (resume files)
-- **Resume parsing**: MinerU cloud API
-- **Frontend**: Static HTML/JS (`frontend/`)
-- **Tooling**: uv, Docker Compose
-
-## Project Structure
-
-```
-api/         # FastAPI routes & request/response schemas
-core/        # graph/ (chat StateGraph), ingest/ (job sections, MinerU, resume chunking),
-             # rag/ (job & resume indexers), market/ (statistics), vectorstore/ (Milvus)
-db/          # SQLAlchemy models, session, CRUD
-config/      # retrieval.yaml: hybrid weights and top-k per intent
-eval/        # evaluation sets, scripts and RESULTS.md
-scripts/     # smoke test, manual indexing, one-off migrations
-frontend/    # Static chat/jobs/resume UI
-main.py      # App entrypoint
+You:  Tell me more about the second one.      ← resolves to [2] from the last reply
 ```
 
-## Getting Started
+The chat graph each message runs through (`scripts/langgraph_graph.py` regenerates it):
 
-Storage runs in Docker; the FastAPI app (and the BGE-M3 model) runs on the host, because Docker on macOS cannot use the Apple GPU.
+<img src="scripts/langgraph_graph.png" alt="Chat graph: classify_intent fans out to job_search, market_analysis, resume_lookup and resume_match, which all feed generate" width="560">
 
-### Prerequisites
+## Highlights
 
-- Python 3.11+ and [uv](https://docs.astral.sh/uv/)
-- Docker
-- MySQL (running on the host)
-- OpenAI API key
+- **Intent-routed chat, not a ReAct agent.** An explicit LangGraph `StateGraph` splits each message into Tasks and routes each to one of four fixed retrieval paths: Job Search, Resume Match, Resume Lookup, Market Analysis. The LLM only classifies and writes the answer ([ADR 0001](docs/adr/0001-explicit-intent-graph-over-react-agent.md), [ADR 0005](docs/adr/0005-independent-tasks-fan-out-dependent-parts-unanswered.md)).
+- **Hybrid retrieval, tuned on Evaluation Sets.** BGE-M3 dense + sparse vectors in Milvus with per-Intent weights. On the Job Search set, MRR@10 rose from 0.44 (OpenAI embeddings + Chroma) to 0.82 and Hit@10 from 0.58 to 0.94 ([eval/RESULTS.md](eval/RESULTS.md)).
+- **Your Resume is the query.** Resume Match embeds the Active Resume itself. A Target Role ("data engineering") first narrows the candidate pool, so you never get well-matched jobs in a direction you didn't ask for ([ADR 0004](docs/adr/0004-target-role-as-candidate-pool-for-resume-match.md)).
+- **Statistics are computed, not generated.** Market Analysis questions run deterministic pandas functions; the LLM only picks the operation.
+- **Zero-downtime Resume updates.** PDF/DOCX uploads are parsed by [MinerU](https://mineru.net) in the background; the previous Active Resume keeps serving chat until the new one is fully indexed.
+- **Guests welcome.** Use it anonymously, then register. Your chat history and Active Resume move to the account (Identity Merge).
 
-### Setup
+## Quick Start
+
+Storage runs in Docker; the app and the BGE-M3 model run on the host, because Docker on macOS cannot use the Apple GPU.
+
+**Prerequisites:** Python 3.11+, [uv](https://docs.astral.sh/uv/) 0.12, Docker, MySQL running on the host, an OpenAI API key.
 
 ```bash
-git clone <repo-url>
-cd my_project
-cp .env.example .env     # fill in OPENAI_API_KEY, MYSQL_URL, JWT_SECRET
+git clone https://github.com/willfanmo-boop/AI-JobLens.git
+cd AI-JobLens
+cp .env.example .env              # fill in OPENAI_API_KEY, MYSQL_URL, JWT_SECRET
 uv sync
+
+docker compose up -d              # etcd + MinIO + Milvus
+uv run uvicorn main:app --reload  # keep one worker: BGE-M3 loads once per process
 ```
 
-`MINERU_API_TOKEN` is optional: without it, resumes go through MinerU's token-free API (rate-limited, files up to 10 MB / 20 pages).
-
-### Run
+On startup the app creates the MySQL tables and Milvus collections and loads BGE-M3 (the first run downloads about 2 GB). Then fill the Job Posting index and ask something:
 
 ```bash
-docker compose up -d                 # etcd + MinIO + Milvus
-uv run uvicorn main:app --reload     # keep a single worker: BGE-M3 is loaded once per process
+# scrape and index Job Postings (only new or changed ones are embedded)
+curl -X POST localhost:8000/jobs/fetch -H 'Content-Type: application/json' \
+  -d '{"search_term": "data engineer", "location": "Canada", "results_wanted": 50}'
+
+# chat as a guest
+curl -X POST localhost:8000/chat -H 'Content-Type: application/json' \
+  -H "X-Anon-Id: $(uuidgen)" -d '{"message": "remote data engineering jobs in Canada"}'
 ```
 
-On startup the app creates the MySQL tables and Milvus collections if missing and loads BGE-M3. Visit `http://localhost:8000` (redirects to the chat UI). API docs at `http://localhost:8000/docs`.
+Or open **http://localhost:8000** for the chat, jobs and resume UI. Interactive API docs are at `/docs`.
 
-To check Milvus and the embedder on their own: `uv run python scripts/smoke_milvus.py`.
-
-### Run everything in Docker
+**Everything in Docker instead** (MySQL and the app too; BGE-M3 then runs on CPU):
 
 ```bash
 docker compose --profile app up -d --build
 ```
 
-This also starts MySQL and the app in containers. BGE-M3 then runs on CPU.
+## Usage
 
-### Tests and evaluation
+### Configuration
 
-```bash
-uv run pytest                              # unit tests, no services needed
-uv sync --group eval                       # extra deps for eval/ (ragas, PDF/DOCX rendering)
-uv run python -m eval.run_job_search       # needs Milvus running
-```
+| Where | What |
+|---|---|
+| `.env` (from `.env.example`) | Service addresses and secrets. `MINERU_API_TOKEN` is optional: without it Resumes go through MinerU's token-free API (rate-limited, files ≤ 10 MB / 20 pages). `BGE_M3_DEVICE` empty = auto (mps > cuda > cpu). |
+| `config/retrieval.yaml` | Per-Intent hybrid weights (`dense` / `sparse`), result count `k`, the Target Role pool size, and the answer step's `batch_size` / `task_limit`. Change a tuned value only with new evidence in `eval/RESULTS.md`. |
 
-## API Overview
+### API
 
-Most endpoints require an identity: either `Authorization: Bearer <token>` (logged in) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is fully public.
+Most endpoints need an Identity: `Authorization: Bearer <token>` (registered user) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is public.
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/auth/register` | POST | Register a new account |
 | `/auth/login` | POST | Log in and receive a JWT |
-| `/auth/me` | GET | Get the current user's profile |
+| `/auth/me` | GET | Current user's profile |
 | `/auth/logout` | POST | Log out |
-| `/auth/check-email` | POST | Check whether an email is already registered |
-| `/chat` | POST | Send a message to the AI assistant |
-| `/chat/sessions` | GET | List chat sessions for the current identity |
-| `/chat/sessions` | DELETE | Clear all sessions for the current identity |
-| `/chat/{session_id}/history` | GET | Get session history |
-| `/chat/{session_id}` | DELETE | Clear a session |
-| `/jobs/fetch` | POST | Scrape jobs and index new or changed ones |
-| `/jobs` | GET | List jobs (paginated, filterable) |
-| `/resume/upload` | POST | Upload a resume; processed in the background (returns 202) |
-| `/resume/status` | GET | Latest upload status and the resume chat is currently using |
+| `/auth/check-email` | POST | Whether an email is already registered |
+| `/chat` | POST | Send a message; body `{"message", "session_id"?}` |
+| `/chat/sessions` | GET | List chat sessions for the current Identity |
+| `/chat/sessions` | DELETE | Delete all sessions for the current Identity |
+| `/chat/{session_id}/history` | GET | Session history |
+| `/chat/{session_id}` | DELETE | Delete one session |
+| `/jobs/fetch` | POST | Scrape with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings; body `{search_term, location, site_names, results_wanted}` |
+| `/jobs` | GET | List Job Postings (paginated, filterable) |
+| `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |
+| `/resume/status` | GET | Latest upload status and the Active Resume chat is using |
 
+### Tests and evaluation
+
+```bash
+uv run pytest                           # the whole CI; no services needed
+uv sync --group eval                    # extra deps for eval/ (ragas, PDF/DOCX rendering)
+uv run python -m eval.run_job_search    # needs Milvus; other eval.run_* scripts cover each Intent
+```
+
+### Further reading
+
+- [GLOSSARY.md](GLOSSARY.md): what Task, Intent, Active Resume, Target Role… mean exactly
+- [docs/adr/](docs/adr/): why the system is built this way
+- [eval/RESULTS.md](eval/RESULTS.md): every retrieval setting and the evidence behind it
+
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["frontend/ (static HTML/JS)"] --> API["FastAPI · api/routes"]
+    API -->|/chat| G["Chat graph · core/graph"]
+    API -->|/jobs/fetch| JF["JobSpy scraper · core/job_fetcher"]
+    API -->|/resume/upload| RI["MinerU parse + chunk · core/ingest"]
+
+    JF --> MySQL[(MySQL)]
+    JF -->|Job Sections, new/changed only| IDX["Indexers · core/rag"]
+    RI --> MinIO[(MinIO: Resume Files)]
+    RI --> IDX
+    IDX -->|BGE-M3 dense + sparse| MV[(Milvus)]
+
+    G -->|Job Search / Resume Match / Resume Lookup| MV
+    G -->|Market Analysis| ST["pandas stats · core/market"] --> MySQL
+    G -->|classify + answer| LLM["OpenAI"]
+```
+
+```text
+api/          FastAPI routes and request/response schemas; /chat enters at api/routes/chat.py
+core/
+  graph/      chat StateGraph: classify_intent → per-Intent retrieval → generate
+  ingest/     Job Section extraction, MinerU client, Resume chunking
+  rag/        Job Posting and Resume indexers
+  market/     Market Analysis planner and statistics
+  vectorstore/ Milvus collections and hybrid search
+  embedding.py, auth.py, storage.py, identity_merge.py, job_fetcher.py
+db/           SQLAlchemy models, async session, CRUD
+config/       retrieval.yaml
+eval/         Evaluation Sets, run_* scripts, RESULTS.md
+tests/        pytest suite; tests/graph/ holds chat graph tests grouped by behaviour
+scripts/      Milvus smoke test, manual indexing, graph diagram, one-off migrations
+frontend/     chat / jobs / resume pages
+docs/         ADRs (docs/adr/) and agent guides (docs/agents/)
+main.py       app entrypoint: creates tables and collections, loads BGE-M3, compiles the graph
+```
+
+**Tech stack:** FastAPI · LangGraph / LangChain · OpenAI · Milvus 2.6 · BGE-M3 (FlagEmbedding) · MySQL (async SQLAlchemy) · MinIO · MinerU · uv · Docker Compose

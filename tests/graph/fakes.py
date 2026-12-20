@@ -30,7 +30,7 @@ Python, Go, Kubernetes
 Built the billing service.
 """
 
-# 这个类的作用是模拟一个分类器，它会根据传入的决策返回一个固定的意图决策对象，并记录它所看到的消息。
+# This class simulates a classifier that returns a fixed intent decision based on the input decision, and records the messages it sees.
 class FakeClassifier:
     def __init__(self, decision: TaskDecision | MessageDecision):
         # a lone TaskDecision is a one-Task message
@@ -47,7 +47,8 @@ def _job(job_id, title="Backend Engineer"):
     return JobHit(job_id=job_id, title=title, company="Acme", location="Toronto, ON, CA", is_remote=False,
                   level="mid", url=f"https://jobs.example/{job_id}", text="Go and Kubernetes.")
 
-
+# FakeRetriever simulates a job and resume retriever for testing purposes. 
+# It can return predefined job postings or resume snippets, and records the parameters of each call for verification in tests.
 class FakeRetriever:
     """`jobs` answers every job search; `job_responses` instead answers them one per call, in order."""
 
@@ -84,7 +85,10 @@ class FakeMarket:
         self.questions.append(question)
         return "postings: 42"
 
-
+# simulate a full graph run, taking a decision object and using fake classifier, fake LLM and fake market to build the chat graph. 
+# Then it creates a chat context and passes messages to the graph for processing, returning the processing result along with various components useful for testing.
+# Return the output of the graph invocation along with the classifier, retriever, llm, and market for further inspection in tests
+# Out is the output of the graph invocation, classifier is the fake classifier used, retriever is the fake retriever used, llm is the fake LLM used, and market is the fake market used.
 def _run(decision, *, resume=None, processing=False, retriever=None, history=None, answer=None, llm=None):
     classifier, market = FakeClassifier(decision), FakeMarket()
     llm = llm or FakeLLM()

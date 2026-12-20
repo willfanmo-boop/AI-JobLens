@@ -275,11 +275,19 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
     g.add_node("generate", generate)
     g.add_edge(START, "classify_intent")
 
+    # A fan_out output can be like: 
+    # [Send(node='job_search',
+    #       arg={'index': 0,
+    #            'task': Task(intent='job_search',
+    #                         search_query='Python backend developer',
+    #                         filters=JobFilters(location='Toronto', is_remote=None, level=None),
+    #                         target_role=None)})]
     def fan_out(state: ChatState):
         # a message with no Task still gets an answer, from generate without retrieved context
         return ([Send(t.intent, {"index": i, "task": t}) for i, t in enumerate(state["tasks"])]
                 or "generate")
 
+    # 
     g.add_conditional_edges("classify_intent", fan_out,
                             ["job_search", "resume_match", "resume_lookup", "market_analysis", "generate"])
     g.add_edge("generate", END)

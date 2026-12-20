@@ -1,4 +1,4 @@
-"""A message of several Tasks: each retrieves on its own, Job Postings are numbered in Task order, and
+"""A message of several Tasks, or of none: each Task retrieves on its own, Job Postings are numbered in Task order, and
 Dependent and over-limit parts become Unanswered Parts (#11)."""
 import asyncio
 
@@ -152,3 +152,11 @@ def test_tasks_beyond_the_hard_limit_are_not_retrieved_and_become_over_limit_una
     assert record["unanswered"] == [{"text": "devops jobs", "reason": "over_limit"}]
     context = str(llm.calls[0][-1].content)
     assert "devops jobs" in context[context.index("Unanswered Parts"):]
+
+
+def test_a_message_classified_into_no_tasks_still_gets_an_answer_without_retrieval():
+    out, _, retriever, llm, market = _run(MessageDecision(tasks=[]))
+    assert not retriever.job_calls and not retriever.resume_calls and not market.questions
+    assert len(llm.calls) == 1
+    assert out["messages"][-1].content == "answer"
+    assert _turn_record(out) == {"tasks": [], "unanswered": [], "job_ids": [], "shown_jobs": []}
