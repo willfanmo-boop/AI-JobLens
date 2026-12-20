@@ -32,6 +32,8 @@ data/
 .vscode/
 *.swp
 *.swo
+.flow-work
+
 
 
 eval/.ragas_cache/
@@ -45,5 +47,7 @@ floorplan/
 # Personal learning workspace
 docs/teach/
 
-# Archify workspace
-docs/archify
+# pipeline-io-mapper output
+docs/flow/
+
+
