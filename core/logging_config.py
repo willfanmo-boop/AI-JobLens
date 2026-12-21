@@ -1,0 +1,78 @@
+"""Process-wide logging setup and the request id every log line carries.
+
+`configure_logging()` is called once from `main.py`. It puts one plain-text handler
+on the root logger, so every module keeps using `logging.getLogger(__name__)` and
+gets the shared format without changing:
+
+    2026-12-21 14:03:22.481 INFO  [a3f9c1] core.graph.graph: classified 2 Tasks
+
+The request id lives in `request_id_var`, a contextvar set per request by
+`api.middleware.RequestLoggingMiddleware`. Contextvars follow `asyncio` tasks and
+`asyncio.to_thread`, so fanned-out work inherits the id of the request that
+started it. `RequestIdFilter`, attached to the handler, copies it onto every record
+(`-` outside a request).
+
+Our code logs at `LOG_LEVEL` (default INFO); chatty third-party libraries are held
+at WARNING. uvicorn's loggers lose their own handlers and propagate to root, so its
+startup and error lines share the format. Its access log is held at WARNING: the
+middleware's per-request line already says the same, with the request id.
+"""
+import logging
+import os
+import sys
+from contextvars import ContextVar
+from typing import TextIO
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+LOG_FORMAT = "%(asctime)s.%(msecs)03d %(levelname)-5s [%(request_id)s] %(name)s: %(message)s"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+NOISY_LOGGERS = (
+    "httpx",
+    "httpcore",
+    "openai",
+    "pymilvus",
+    "urllib3",
+    "minio",
+    "asyncmy",
+    "sqlalchemy",
+    "langchain",
+    "langsmith",
+    "FlagEmbedding",
+    "sentence_transformers",
+    "transformers",
+    "huggingface_hub",
+    "multipart",
+    "uvicorn.access",
+)
+UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+class RequestIdFilter(logging.Filter):
+    """Puts the current request id on each record as `record.request_id`."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get()
+        return True
+
+
+def configure_logging(stream: TextIO | None = None) -> None:
+    """Install the shared handler on the root logger; safe to call more than once."""
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if getattr(h, "_job_lens", False)]:
+        root.removeHandler(handler)
+
+    handler = logging.StreamHandler(stream or sys.stderr)
+    handler._job_lens = True  # marks the handler a later call replaces
+    handler.setFormatter(logging.Formatter(LOG_FORMAT, DATE_FORMAT))
+    handler.addFilter(RequestIdFilter())
+    root.addHandler(handler)
+    root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+
+    for name in UVICORN_LOGGERS:
+        uvicorn_logger = logging.getLogger(name)
+        uvicorn_logger.handlers.clear()
+        uvicorn_logger.propagate = True
+    for name in NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
