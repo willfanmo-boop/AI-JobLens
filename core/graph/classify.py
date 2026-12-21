@@ -98,7 +98,8 @@ def _shown_jobs(m: BaseMessage) -> list[dict]:
     # turns saved before titles were recorded have only the ids
     return r.get("shown_jobs") or [{"job_id": i, "title": None} for i in r.get("job_ids", [])]
 
-
+# format_transcript formats the conversation transcript for the classifier prompt
+# including shown job postings and resolved Tasks.
 def format_transcript(messages: Sequence[BaseMessage]) -> str:
     window = list(messages)[-(HISTORY_MESSAGES + 1):]
     # positional references ("the second one") mean this reply's list, skipping replies that showed none
@@ -132,3 +133,6 @@ class LLMClassifier:
 
     async def __call__(self, messages: Sequence[BaseMessage]) -> MessageDecision:
         return await self._llm.ainvoke(CLASSIFY_PROMPT.format(transcript=format_transcript(messages)))
+      
+
+

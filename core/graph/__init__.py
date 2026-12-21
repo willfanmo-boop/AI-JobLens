@@ -9,7 +9,7 @@ from core.market.planner import answer_market_question
 
 logger = logging.getLogger(__name__)
 
-ANSWER_MODEL = "gpt-4o-mini"
+ANSWER_MODEL = "gpt-6-luna"
 
 
 async def _market(question: str) -> str:
