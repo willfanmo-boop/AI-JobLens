@@ -19,6 +19,9 @@ middleware's per-request line already says the same, with the request id, so
 `--access-log` / `--no-access-log` have no visible effect. Under `--reload` the
 reloader process never imports the app, so its few lines keep uvicorn's format.
 An unknown `LOG_LEVEL` falls back to INFO with a warning rather than stopping startup.
+
+User text (messages, Task text) is logged at INFO through `truncate`, in full only at
+DEBUG; Resume content is never logged at any level (ids and counts only).
 """
 import logging
 import os
@@ -52,6 +55,15 @@ NOISY_LOGGERS = (
     "uvicorn.access",
 )
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+# how much user text an INFO line shows
+INFO_TEXT_CHARS = 200
+
+
+def truncate(text: str, limit: int = INFO_TEXT_CHARS) -> str:
+    """`text` as an INFO line shows it: on one line, cut to `limit` characters."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 class _SharedHandler(logging.StreamHandler):

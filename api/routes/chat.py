@@ -4,9 +4,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from langchain_core.messages import HumanMessage, messages_from_dict
 import json
+import time
 from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
 from core.graph.retrieval import MilvusRetriever
 from core.graph.state import ActiveResume, ChatContext
+from core.logging_config import truncate
 from core.rag.resume_indexer import owner_id
 from db.crud import get_session, save_history, delete_session, delete_all_sessions, get_all_sessions, get_resume, get_latest_resume
 from db.session import get_db
@@ -31,6 +33,7 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         history = messages_from_dict(json.loads(db_session.message_json))
     else:
         history = []
+    earlier_messages = len(history)
 
     history.append(HumanMessage(content=request.message))
 
@@ -54,8 +57,14 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
             resume=ActiveResume(id=active.id, content=active.content or "") if active else None,
             resume_processing=latest is not None and latest.status == "processing",
         )
+        logger.info("chat request: session=%s history=%d active_resume=%s message=%r", session_id,
+                    earlier_messages, _active_resume_label(active, ctx.resume_processing),
+                    truncate(request.message))
+        logger.debug("chat message in full: %r", request.message)
         # the graph is compiled once at startup (main.py lifespan)
+        started = time.perf_counter()
         result = await state.chat_graph.ainvoke({"messages": history[-10:]}, context=ctx)
+        logger.info("chat graph finished in %.0fms", (time.perf_counter() - started) * 1000)
         ai_message = result["messages"][-1]
         history.append(ai_message)
         title = history[0].content[:20]
@@ -66,6 +75,13 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         logger.exception("chat request failed (session_id=%s)", session_id)
         history.pop()
         raise HTTPException(status_code=500, detail=str(e))
+
+def _active_resume_label(active, processing: bool) -> str:
+    """The Active Resume as the request line names it: its id, `processing` or `none`."""
+    if active:
+        return active.id
+    return "processing" if processing else "none"
+
 
 @router.get("/sessions")
 async def list_sessions(db: AsyncSession = Depends(get_db), identity = Depends(get_identity)):

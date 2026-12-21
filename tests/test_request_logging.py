@@ -5,33 +5,14 @@ request logs one line with its method, path, status and duration.
 Drives the real app through TestClient without entering its lifespan, so it needs
 no services; log output is read from the stream `configure_logging` writes to.
 """
-import io
 import logging
 import re
 
 import pytest
 from fastapi.testclient import TestClient
 
-from core.logging_config import NOISY_LOGGERS, UVICORN_LOGGERS, configure_logging
+from core.logging_config import configure_logging
 from main import app
-
-
-@pytest.fixture
-def log_output():
-    """Configure logging onto an in-memory stream; restore every logger it touches."""
-    names = ["", *UVICORN_LOGGERS, *NOISY_LOGGERS]
-    saved = {
-        n: (logging.getLogger(n).handlers[:], logging.getLogger(n).level, logging.getLogger(n).propagate)
-        for n in names
-    }
-    stream = io.StringIO()
-    configure_logging(stream=stream)
-    yield stream
-    for n, (handlers, level, propagate) in saved.items():
-        logger = logging.getLogger(n)
-        logger.handlers[:] = handlers
-        logger.setLevel(level)
-        logger.propagate = propagate
 
 
 def test_response_and_request_line_carry_the_same_request_id(log_output):
