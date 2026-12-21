@@ -1,4 +1,5 @@
-"""Fakes and scenario builders shared by the chat graph tests (core/graph).
+"""Fakes and scenario builders shared by the chat graph tests (core/graph), plus the service fakes
+(MySQL session, embedder, Milvus) and log helper the request logging tests share.
 
 No Milvus, no OpenAI: the graph gets a fake classifier, LLM and market at compile time and a fake
 retriever through `ChatContext`, and `_run` drives one turn through `build_chat_graph`.
@@ -8,6 +9,7 @@ import asyncio
 
 from langchain_core.messages import AIMessage, HumanMessage
 
+from core.embedding import Embedding
 from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.retrieval_config import load_retrieval_config
@@ -29,6 +31,52 @@ Python, Go, Kubernetes
 
 Built the billing service.
 """
+
+class FakeDb:
+    """Stands in for `AsyncSessionLocal()`: the crud calls that receive it are faked too."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def commit(self):
+        pass
+
+
+class FakeEmbedder:
+    dim = 2
+
+    def __init__(self, error: Exception | None = None):
+        self.error = error
+
+    def embed(self, texts):
+        if self.error:
+            raise self.error
+        return [Embedding(dense=[0.1, 0.2], sparse={1: 0.5}) for _ in texts]
+
+
+class FakeMilvus:
+    """Answers writes the way MilvusClient does: a dict of counts."""
+
+    def __init__(self, delete_count: int = 1):
+        self.delete_count = delete_count
+
+    def insert(self, collection, rows):
+        return {"insert_count": len(rows)}
+
+    def upsert(self, collection, rows):
+        return {"upsert_count": len(rows)}
+
+    def delete(self, collection, **kwargs):
+        return {"delete_count": self.delete_count}
+
+
+def log_lines(log_output, request_id):
+    """The lines of the `log_output` fixture's stream written under `request_id`."""
+    return [l for l in log_output.getvalue().splitlines() if f"[{request_id}]" in l]
+
 
 # This class simulates a classifier that returns a fixed intent decision based on the input decision, and records the messages it sees.
 class FakeClassifier:

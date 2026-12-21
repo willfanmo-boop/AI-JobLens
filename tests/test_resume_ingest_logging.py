@@ -7,7 +7,6 @@ Drives the real app through TestClient without its lifespan: MinerU, the embedde
 the MySQL calls are replaced by fakes.
 """
 import re
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,12 +14,11 @@ from fastapi.testclient import TestClient
 import api.routes.resume as resume_route
 import core.rag.resume_indexer as resume_indexer
 from api.deps import Identity, get_identity
-from core.embedding import Embedding
 from core.ingest.mineru_client import MinerUError, ParseResult
 from db.crud import ResumeRef
 from db.session import get_db
 from main import app
-from tests.graph.fakes import RESUME_MD
+from tests.graph.fakes import RESUME_MD, FakeDb, FakeEmbedder, FakeMilvus, log_lines
 
 PDF = b"%PDF-1.4 fake resume bytes"
 
@@ -35,35 +33,12 @@ class FakeParser:
         return ParseResult(RESUME_MD, "agent", 1.25)
 
 
-class FakeEmbedder:
-    dim = 2
-
-    def embed(self, texts):
-        return [Embedding(dense=[0.1, 0.2], sparse={1: 0.5}) for _ in texts]
-
-
-class FakeMilvus:
-    def insert(self, collection, rows):
-        return {"insert_count": len(rows)}
-
-    def delete(self, collection, **kwargs):
-        return {"delete_count": 1}
-
-
 class FakeStorage:
     def put(self, key, content, content_type):
         pass
 
     def delete(self, key):
         pass
-
-
-class FakeDb:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
 
 
 @pytest.fixture
@@ -105,21 +80,17 @@ def upload(monkeypatch):
     return post
 
 
-def _lines(log_output, request_id):
-    return [l for l in log_output.getvalue().splitlines() if f"[{request_id}]" in l]
-
-
 def test_the_upload_logs_its_resume_id_file_type_and_size(log_output, upload):
     resume_id, request_id = upload()
 
     assert any(f"Resume upload received: resume={resume_id} type=pdf size={len(PDF)} bytes" in l
-               for l in _lines(log_output, request_id))
+               for l in log_lines(log_output, request_id))
 
 
 def test_a_successful_ingest_logs_each_stage_in_order_under_the_upload_request_id(log_output, upload):
     resume_id, request_id = upload()
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
 
     def at(pattern):
         return next(i for i, l in enumerate(lines) if re.search(pattern, l))
@@ -136,7 +107,7 @@ def test_a_successful_ingest_logs_each_stage_in_order_under_the_upload_request_i
 def test_a_failed_ingest_logs_the_failure_under_the_upload_request_id(log_output, upload):
     resume_id, request_id = upload(parser=FakeParser(MinerUError("MinerU timed out after 300s")))
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     assert any(f"ERROR [{request_id}] core.rag.resume_indexer: Resume {resume_id} failed" in l for l in lines)
     assert "MinerUError: MinerU timed out after 300s" in log_output.getvalue()
     assert not any("Active Resume" in l for l in lines)

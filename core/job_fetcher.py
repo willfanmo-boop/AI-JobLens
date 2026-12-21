@@ -8,7 +8,7 @@ import time
 from typing import Optional
 from jobspy import scrape_jobs
 from db.session import AsyncSessionLocal
-from core.logging_config import elapsed_ms
+from core.logging_config import elapsed_ms, truncate
 from db.crud import upsert_jobs
 from pymilvus import MilvusClient
 from core.embedding import Embedder
@@ -35,9 +35,9 @@ async def fetch_and_store_jobs(
 
     started = time.perf_counter()
     logger.info("Job fetch: term=%r location=%r sites=%s results_wanted=%d",
-                search_term, location, site_names, results_wanted)
+                truncate(search_term), truncate(location), site_names, results_wanted)
 
-    t = time.perf_counter()
+    stage_started = time.perf_counter()
     jobs_df = await asyncio.to_thread(
         scrape_jobs,
         site_name=site_names,
@@ -48,7 +48,7 @@ async def fetch_and_store_jobs(
         country_indeed="Canada",
         linkedin_fetch_description=True,
     )
-    logger.info("Scraped %d Job Postings in %dms", len(jobs_df), elapsed_ms(t))
+    logger.info("Scraped %d Job Postings in %dms", len(jobs_df), elapsed_ms(stage_started))
 
     if jobs_df.empty:
         logger.warning("Job fetch finished in %dms: no Job Postings found", elapsed_ms(started))
@@ -58,11 +58,11 @@ async def fetch_and_store_jobs(
     # and MySQL rejects NaN
     job_dicts = jobs_df.astype(object).where(jobs_df.notna(), other=None).to_dict(orient="records")
 
-    t = time.perf_counter()
+    stage_started = time.perf_counter()
     async with AsyncSessionLocal() as db:
         saved = await upsert_jobs(db, job_dicts)
     logger.info("Saved %d scraped Job Postings: %d new, %d changed in %dms",
-                len(job_dicts), saved.new, saved.changed, elapsed_ms(t))
+                saved.saved, saved.new, saved.changed, elapsed_ms(stage_started))
 
     report, expired = None, 0
     if reindex:
@@ -70,7 +70,8 @@ async def fetch_and_store_jobs(
         report = await index_pending_jobs(embedder, milvus)
         expired = await asyncio.to_thread(delete_expired_jobs, milvus)
 
-    logger.info("Job fetch finished in %dms: %d scraped, %d new, %d changed, %d indexed, %d failed, "
+    totals = report or IndexReport()
+    logger.info("Job fetch finished in %dms: %d scraped, %d new, %d changed, %d indexed (%s), %d failed, "
                 "%d Expired removed", elapsed_ms(started), len(job_dicts), saved.new, saved.changed,
-                report.indexed if report else 0, report.failed if report else 0, expired)
+                totals.indexed, totals.extraction_summary(), totals.failed, expired)
     return saved.new, report

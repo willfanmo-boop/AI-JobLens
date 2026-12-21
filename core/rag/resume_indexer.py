@@ -90,10 +90,10 @@ async def process_resume(resume_id: str, owner: str, filename: str, content: byt
         chunks = chunk_resume(result.markdown)
         if not chunks:
             raise MinerUError("no text could be extracted from the resume")
-        t = time.perf_counter()
+        stage_started = time.perf_counter()
         n = await asyncio.to_thread(index_resume_chunks, embedder, milvus, owner, resume_id, chunks)
         inserted = True
-        logger.info("Resume %s: %d Chunks embedded and inserted in %dms", resume_id, n, elapsed_ms(t))
+        logger.info("Resume %s: %d Chunks embedded and inserted in %dms", resume_id, n, elapsed_ms(stage_started))
         async with AsyncSessionLocal() as db:
             old = await activate_resume(db, resume_id, result.markdown, n, f"mineru-{result.endpoint}")
         logger.info("Resume %s is now the Active Resume, replacing %d Resume%s, after %dms", resume_id,
@@ -109,7 +109,7 @@ async def process_resume(resume_id: str, owner: str, filename: str, content: byt
             try:
                 await asyncio.to_thread(storage.delete, file_key)
             except Exception:
-                logger.exception("could not delete file of failed resume %s", resume_id)
+                logger.exception("Could not delete the Resume File of failed Resume %s", resume_id)
         return
     await cleanup_resumes(old_resumes=old, owner=owner, milvus=milvus, storage=storage)
 
@@ -130,4 +130,4 @@ async def cleanup_resumes(old_resumes: list[ResumeRef], owner: str, milvus: Milv
             await delete_resume_rows(db, ids)
         logger.info("Removed %d replaced Resume%s: %s", len(ids), "" if len(ids) == 1 else "s", ids)
     except Exception:
-        logger.exception("cleanup of replaced resumes %s failed", ids)
+        logger.exception("Cleanup of replaced Resumes %s failed", ids)

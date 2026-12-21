@@ -9,15 +9,15 @@ keeps them as market history.
 import asyncio
 import logging
 import time
-from collections import Counter
 from dataclasses import dataclass, field
+from typing import get_args
 from datetime import date, datetime
 
 from pymilvus import MilvusClient
 
 from core.embedding import Embedder
 from core.logging_config import elapsed_ms
-from core.ingest.job_sections import compose_chunk_text, extract_job_sections
+from core.ingest.job_sections import Method, compose_chunk_text, extract_job_sections
 from core.vectorstore.milvus import JOB_COLLECTION
 from db.crud import get_pending_jobs, mark_job_failed, mark_job_indexed
 from db.models import Job
@@ -34,6 +34,14 @@ class IndexReport:
     indexed: int = 0
     failed: int = 0
     methods: dict[str, int] = field(default_factory=dict)
+
+    def extraction_summary(self) -> str:
+        return extraction_summary(self.methods)
+
+
+def extraction_summary(methods: dict[str, int]) -> str:
+    """`rule=2 llm=1`: Job Postings per extraction method, in the order extraction tries them."""
+    return " ".join(f"{m}={methods[m]}" for m in get_args(Method) if methods.get(m)) or "none"
 
 
 def _posted_at(job: Job) -> int:
@@ -76,13 +84,13 @@ async def index_pending_jobs(
         async with sem:
             return await extract_job_sections(job.description)
 
-    batch = 0
+    batch_no = 0
     while True:
         async with AsyncSessionLocal() as db:
             jobs = await get_pending_jobs(db, batch_size)
             if not jobs:
                 break
-            batch += 1
+            batch_no += 1
             started = time.perf_counter()
             failed = upserted = 0
 
@@ -113,11 +121,12 @@ async def index_pending_jobs(
             await db.commit()
             report.indexed += upserted
             report.failed += failed
-            methods = Counter(method for _, _, method in ready)
+            extracted: dict[str, int] = {}
+            for _, _, method in ready:
+                extracted[method] = extracted.get(method, 0) + 1
             logger.info("Batch %d: %d pending Job Posting%s; extraction %s; %d embedded and upserted, "
-                        "%d failed in %dms", batch, len(jobs), "" if len(jobs) == 1 else "s",
-                        " ".join(f"{m}={methods[m]}" for m in ("rule", "llm", "raw") if methods[m]) or "none",
-                        upserted, failed, elapsed_ms(started))
+                        "%d failed in %dms", batch_no, len(jobs), "" if len(jobs) == 1 else "s",
+                        extraction_summary(extracted), upserted, failed, elapsed_ms(started))
 
     return report
 

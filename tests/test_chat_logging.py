@@ -22,7 +22,7 @@ from core.logging_config import configure_logging
 from core.retrieval_config import AnswerSettings
 from db.session import get_db
 from main import app
-from tests.graph.fakes import RESUME_MD, FakeClassifier, FakeLLM, FakeMarket, FakeRetriever
+from tests.graph.fakes import RESUME_MD, FakeClassifier, FakeLLM, FakeMarket, FakeRetriever, log_lines
 
 RESUME_ID = "res-42"
 COMPOUND = MessageDecision(
@@ -74,14 +74,10 @@ def chat(monkeypatch):
     return post
 
 
-def _lines(log_output, request_id):
-    return [l for l in log_output.getvalue().splitlines() if f"[{request_id}]" in l]
-
-
 def test_the_request_start_names_session_history_active_resume_and_message(log_output, chat):
     request_id = chat()
 
-    start = next(l for l in _lines(log_output, request_id) if "chat request" in l)
+    start = next(l for l in log_lines(log_output, request_id) if "chat request" in l)
     assert "session=s-1" in start
     assert "history=0" in start
     assert f"active_resume={RESUME_ID}" in start
@@ -91,7 +87,7 @@ def test_the_request_start_names_session_history_active_resume_and_message(log_o
 def test_classification_names_each_task_its_intent_target_role_and_the_unanswered_parts(log_output, chat):
     request_id = chat()
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     summary = next(l for l in lines if "classified" in l)
     assert re.search(r"classified 2 Tasks, 1 Unanswered Part in \d+ms$", summary)
     task_1 = next(l for l in lines if "Task 1/2" in l and "job_search" in l and "retrieved" not in l)
@@ -104,7 +100,7 @@ def test_classification_names_each_task_its_intent_target_role_and_the_unanswere
 def test_each_task_logs_its_filters_result_count_and_duration_under_the_request_id(log_output, chat):
     request_id = chat()
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     assert any(re.search(r"Task 1 job_search retrieved 1 Job Posting in \d+ms, "
                          r"filters=\{'location': 'Toronto'\}$", l) for l in lines)
     assert any(re.search(r"Task 2 resume_lookup retrieved 1 Resume Chunk in \d+ms$", l) for l in lines)
@@ -116,7 +112,7 @@ def test_a_market_analysis_task_logs_the_size_of_its_statistics(log_output, chat
                       message="top skills for data jobs")
 
     assert any(re.search(r"Task 1 market_analysis retrieved market statistics \(12 chars\) in \d+ms$", l)
-               for l in _lines(log_output, request_id))
+               for l in log_lines(log_output, request_id))
 
 
 def test_a_task_without_an_active_resume_logs_why_it_was_not_retrieved(log_output, chat):
@@ -124,7 +120,7 @@ def test_a_task_without_an_active_resume_logs_why_it_was_not_retrieved(log_outpu
                                                                    search_query="jobs that fit me")]),
                       message="jobs that fit me", resume=None)
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     assert any("active_resume=none" in l for l in lines)
     assert any("Task 1 resume_match not retrieved: no Active Resume" in l for l in lines)
 
@@ -132,7 +128,7 @@ def test_a_task_without_an_active_resume_logs_why_it_was_not_retrieved(log_outpu
 def test_answer_generation_and_the_whole_graph_log_their_duration_last(log_output, chat):
     request_id = chat()
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     answer = next(i for i, l in enumerate(lines) if re.search(r"answered in 1 batch in \d+ms$", l))
     end = next(i for i, l in enumerate(lines) if re.search(r"chat graph finished in \d+ms$", l))
     retrievals = [i for i, l in enumerate(lines) if " retrieved " in l]
@@ -153,7 +149,7 @@ def test_debug_shows_the_full_message_and_never_resume_content(monkeypatch, log_
 
     output = log_output.getvalue()
     assert long_message in output
-    start = next(l for l in _lines(log_output, request_id) if "chat request" in l)
+    start = next(l for l in log_lines(log_output, request_id) if "chat request" in l)
     assert long_message not in start
     for resume_text in ("JANE DOE", "jane@example.com", "Built the billing service", "Built billing."):
         assert resume_text not in output

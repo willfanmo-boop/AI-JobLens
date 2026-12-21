@@ -17,10 +17,10 @@ from fastapi.testclient import TestClient
 import core.ingest.job_sections as job_sections
 import core.job_fetcher as job_fetcher
 import core.rag.job_indexer as job_indexer
-from core.embedding import Embedding
 from core.ingest.job_sections import Extraction
 from db.crud import UpsertCounts
 from main import app
+from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, log_lines
 
 RULE_DESCRIPTION = """## Responsibilities
 - Build and operate the backend services that power our payments platform end to end.
@@ -36,42 +36,11 @@ def _job(job_id, description):
                            date_posted=date(2026, 12, 1), created_at=datetime(2026, 12, 1))
 
 
-class FakeDb:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def commit(self):
-        pass
-
-
-class FakeEmbedder:
-    dim = 2
-
-    def __init__(self, error=None):
-        self.error = error
-
-    def embed(self, texts):
-        if self.error:
-            raise self.error
-        return [Embedding(dense=[0.1, 0.2], sparse={1: 0.5}) for _ in texts]
-
-
-class FakeMilvus:
-    def upsert(self, collection, rows):
-        return {"upsert_count": len(rows)}
-
-    def delete(self, collection, **kwargs):
-        return {"delete_count": 2}
-
-
 @pytest.fixture
 def fetch(monkeypatch):
     """POST /jobs/fetch with fakes for every service; `batches` are what each get_pending_jobs call returns."""
 
-    def post(batches=None, embedder=None, scrape_error=None):
+    def post(batches=None, embedder=None, scrape_error=None, body=None):
         pending = iter(batches if batches is not None else [
             [_job(1, RULE_DESCRIPTION), _job(2, RULE_DESCRIPTION), _job(3, PLAIN_DESCRIPTION)],
             [_job(4, RULE_DESCRIPTION)],
@@ -84,7 +53,7 @@ def fetch(monkeypatch):
                                   "description": RULE_DESCRIPTION} for i in range(4)])
 
         async def upsert_jobs(db, job_dicts):
-            return UpsertCounts(new=3, changed=1)
+            return UpsertCounts(saved=4, new=3, changed=1)
 
         async def get_pending_jobs(db, limit):
             return next(pending, [])
@@ -104,8 +73,8 @@ def fetch(monkeypatch):
         monkeypatch.setattr(job_indexer, "mark_job_failed", mark_job)
         monkeypatch.setattr(job_sections, "llm_fallback_extraction", llm_fallback_extraction)
         monkeypatch.setattr(app.state, "embedder", embedder or FakeEmbedder(), raising=False)
-        monkeypatch.setattr(app.state, "milvus", FakeMilvus(), raising=False)
-        response = TestClient(app).post("/jobs/fetch", json={
+        monkeypatch.setattr(app.state, "milvus", FakeMilvus(delete_count=2), raising=False)
+        response = TestClient(app).post("/jobs/fetch", json=body or {
             "search_term": "backend engineer", "location": "Toronto", "site_names": ["linkedin"],
             "results_wanted": 10})
         return response, response.headers["X-Request-ID"]
@@ -113,15 +82,11 @@ def fetch(monkeypatch):
     return post
 
 
-def _lines(log_output, request_id):
-    return [l for l in log_output.getvalue().splitlines() if f"[{request_id}]" in l]
-
-
 def test_a_fetch_logs_each_stage_in_order_under_its_request_id(log_output, fetch):
     response, request_id = fetch()
 
     assert response.status_code == 200, response.text
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
 
     def at(pattern):
         return next(i for i, l in enumerate(lines) if re.search(pattern, l))
@@ -134,8 +99,8 @@ def test_a_fetch_logs_each_stage_in_order_under_its_request_id(log_output, fetch
            r"0 failed in \d+ms$"),
         at(r"Batch 2: 1 pending Job Posting; extraction rule=1; 1 embedded and upserted, 0 failed in \d+ms$"),
         at(r"Removed 2 Expired Job Postings \(> 60 days\) from Milvus in \d+ms$"),
-        at(r"Job fetch finished in \d+ms: 4 scraped, 3 new, 1 changed, 4 indexed, 0 failed, "
-           r"2 Expired removed$"),
+        at(r"Job fetch finished in \d+ms: 4 scraped, 3 new, 1 changed, 4 indexed "
+           r"\(rule=3 llm=1\), 0 failed, 2 Expired removed$"),
         at(r"POST /jobs/fetch 200"),
     ]
     assert stages == sorted(stages)
@@ -146,11 +111,22 @@ def test_a_batch_whose_upsert_fails_logs_its_failed_count(log_output, fetch):
     response, request_id = fetch(batches=[[_job(1, RULE_DESCRIPTION)]],
                                  embedder=FakeEmbedder(RuntimeError("Milvus went away")))
 
-    lines = _lines(log_output, request_id)
+    lines = log_lines(log_output, request_id)
     assert any(re.search(r"Batch 1: 1 pending Job Posting; extraction rule=1; 0 embedded and upserted, "
                          r"1 failed in \d+ms$", l) for l in lines)
-    assert any(re.search(r"Job fetch finished in \d+ms: 4 scraped, 3 new, 1 changed, 0 indexed, 1 failed", l)
+    assert any(re.search(r"Job fetch finished in \d+ms: 4 scraped, 3 new, 1 changed, 0 indexed \(none\), 1 failed", l)
                for l in lines)
+
+
+def test_free_text_search_parameters_are_truncated_at_info(log_output, fetch):
+    long_term = ("backend engineer " * 30).strip()
+
+    response, request_id = fetch(body={"search_term": long_term, "location": "Toronto"})
+
+    assert response.status_code == 200
+    start = next(l for l in log_lines(log_output, request_id) if "Job fetch: term=" in l)
+    assert long_term not in start
+    assert "backend engineer backend engineer" in start
 
 
 def test_a_failed_fetch_logs_its_traceback_under_the_request_id(log_output, fetch):

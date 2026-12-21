@@ -21,7 +21,10 @@ _UPSERT_FIELDS = (
 
 @dataclass(frozen=True)
 class UpsertCounts:
-    """What upsert_jobs did: Job Postings first seen, and known ones whose description changed."""
+    """What upsert_jobs did: Job Postings saved (one per job_url), of which first seen and known
+    ones whose description changed. `changed` compares exactly; MySQL's `<=>` under a `_ci`
+    collation may still treat a case-only edit as unchanged and not re-queue it."""
+    saved: int = 0
     new: int = 0
     changed: int = 0
 
@@ -54,7 +57,7 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     await db.execute(stmt)
     await db.commit()
     changed = sum(1 for r in rows if r["job_url"] in existing and existing[r["job_url"]] != r["description"])
-    return UpsertCounts(new=len(rows) - len(existing), changed=changed)
+    return UpsertCounts(saved=len(rows), new=len(rows) - len(existing), changed=changed)
 
 
 async def get_pending_jobs(db: AsyncSession, limit: int) -> list[Job]:

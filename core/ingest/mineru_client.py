@@ -7,6 +7,9 @@ Two endpoints, same flow (ask for a signed upload URL -> PUT the file -> poll):
            no token, rate-limited per IP, files <= 10 MB / 20 pages; result is a
            markdown_url. Used when no token is configured (dev, validation).
 
+Logs the MinerU task id when the file is submitted and how polling ended (done, failed or
+timed out, with the number of polls), under the request id of the upload.
+
 Docs: https://mineru.net/apiManage/docs (checked 2026-11-16).
 """
 from __future__ import annotations
@@ -137,8 +140,9 @@ class MinerUClient:
             raise MinerUError(f"downloading MinerU result failed: HTTP {r.status_code}")
         return r.content
 
-    async def _wait(self, poll, task: str) -> dict:
-        """Poll until MinerU is done; logs how polling ended (`task` names endpoint and id)."""
+    async def _wait(self, poll, label: str) -> dict:
+        """Poll until MinerU is done; logs how polling ended. `label` names the MinerU endpoint and
+        its task id, e.g. `agent task 42`."""
         started = time.monotonic()
         deadline = started + self.timeout
         polls = 0
@@ -148,13 +152,13 @@ class MinerUClient:
             state = result.get("state")
             took = f"{polls} poll{'' if polls == 1 else 's'} in {time.monotonic() - started:.1f}s"
             if state == "done":
-                logger.info("MinerU %s done after %s", task, took)
+                logger.info("MinerU %s done after %s", label, took)
                 return result
             if state == "failed":
                 reason = result.get("err_msg") or "unknown error"
-                logger.warning("MinerU %s failed after %s: %s", task, took, reason)
+                logger.warning("MinerU %s failed after %s: %s", label, took, reason)
                 raise MinerUError(f"MinerU could not parse the file: {reason}")
             if time.monotonic() > deadline:
-                logger.warning("MinerU %s timed out after %s (last state: %s)", task, took, state)
+                logger.warning("MinerU %s timed out after %s (last state: %s)", label, took, state)
                 raise MinerUError(f"MinerU timed out after {self.timeout:.0f}s (last state: {state})")
             await asyncio.sleep(self.poll_interval)
