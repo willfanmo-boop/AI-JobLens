@@ -9,12 +9,14 @@ keeps them as market history.
 import asyncio
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from pymilvus import MilvusClient
 
 from core.embedding import Embedder
+from core.logging_config import elapsed_ms
 from core.ingest.job_sections import compose_chunk_text, extract_job_sections
 from core.vectorstore.milvus import JOB_COLLECTION
 from db.crud import get_pending_jobs, mark_job_failed, mark_job_indexed
@@ -74,18 +76,22 @@ async def index_pending_jobs(
         async with sem:
             return await extract_job_sections(job.description)
 
+    batch = 0
     while True:
         async with AsyncSessionLocal() as db:
             jobs = await get_pending_jobs(db, batch_size)
             if not jobs:
                 break
+            batch += 1
+            started = time.perf_counter()
+            failed = upserted = 0
 
             extractions = await asyncio.gather(*(extract(j) for j in jobs), return_exceptions=True)
             ready: list[tuple[Job, str, str]] = []
             for job, ext in zip(jobs, extractions):
                 if isinstance(ext, BaseException):
                     await mark_job_failed(db, job.id, f"extraction: {ext!r}")
-                    report.failed += 1
+                    failed += 1
                     continue
                 ready.append((job, compose_chunk_text(job.title, job.company, ext), ext.method))
 
@@ -98,21 +104,29 @@ async def index_pending_jobs(
                     logger.exception("Embedding/upsert failed for a batch of %d jobs", len(ready))
                     for job, _, _ in ready:
                         await mark_job_failed(db, job.id, f"embed/upsert: {e!r}")
-                    report.failed += len(ready)
+                    failed += len(ready)
                 else:
                     for job, text, method in ready:
                         await mark_job_indexed(db, job.id, text, method)
                         report.methods[method] = report.methods.get(method, 0) + 1
-                    report.indexed += len(ready)
+                    upserted = len(ready)
             await db.commit()
-            logger.info("Indexed batch: %s", report)
+            report.indexed += upserted
+            report.failed += failed
+            methods = Counter(method for _, _, method in ready)
+            logger.info("Batch %d: %d pending Job Posting%s; extraction %s; %d embedded and upserted, "
+                        "%d failed in %dms", batch, len(jobs), "" if len(jobs) == 1 else "s",
+                        " ".join(f"{m}={methods[m]}" for m in ("rule", "llm", "raw") if methods[m]) or "none",
+                        upserted, failed, elapsed_ms(started))
 
     return report
 
 
 def delete_expired_jobs(milvus: MilvusClient, days: int = EXPIRY_DAYS, collection: str = JOB_COLLECTION) -> int:
+    started = time.perf_counter()
     cutoff = int(time.time()) - days * 86400
     res = milvus.delete(collection, filter="posted_at < {cutoff}", filter_params={"cutoff": cutoff})
     count = res.get("delete_count", 0) if isinstance(res, dict) else 0
-    logger.info("Removed %d Expired Job Postings (> %d days) from Milvus", count, days)
+    logger.info("Removed %d Expired Job Postings (> %d days) from Milvus in %dms", count, days,
+                elapsed_ms(started))
     return count

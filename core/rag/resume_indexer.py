@@ -5,11 +5,15 @@ Order matters (ADR 0003): the new Chunks are written first, then the Active Resu
 is swapped in MySQL, and only then are the old Resume's Chunks, row and file deleted.
 Until the swap, chat keeps reading the old Active Resume; if anything fails the new
 upload is marked failed and the old one stays active.
+Each stage (MinerU parse, Chunks inserted, Active Resume switch, cleanup) logs its duration
+under the request id of the upload; Starlette runs the background task inside that request's
+context. Ids and counts only: never Resume text or the file name.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from pymilvus import MilvusClient
 
@@ -17,6 +21,7 @@ from api.deps import Identity
 from core.embedding import Embedder
 from core.ingest.mineru_client import MinerUClient, MinerUError
 from core.ingest.resume_markdown import ResumeChunk, chunk_resume
+from core.logging_config import elapsed_ms
 from core.storage import FileStore
 from core.vectorstore.milvus import RESUME_COLLECTION, SearchHit, hybrid_search
 from db.crud import ResumeRef, activate_resume, delete_resume_rows, mark_resume_failed
@@ -77,21 +82,25 @@ async def process_resume(resume_id: str, owner: str, filename: str, content: byt
                          parser: MinerUClient | None = None) -> None:
     """Background task. Never raises: failures end up in resumes.status / resumes.error."""
     parser = parser or MinerUClient()
+    started = time.perf_counter()
     inserted = False
     try:
         result = await parser.parse(filename, content)
+        logger.info("Resume %s parsed by MinerU %s in %.1fs", resume_id, result.endpoint, result.seconds)
         chunks = chunk_resume(result.markdown)
         if not chunks:
             raise MinerUError("no text could be extracted from the resume")
+        t = time.perf_counter()
         n = await asyncio.to_thread(index_resume_chunks, embedder, milvus, owner, resume_id, chunks)
         inserted = True
+        logger.info("Resume %s: %d Chunks embedded and inserted in %dms", resume_id, n, elapsed_ms(t))
         async with AsyncSessionLocal() as db:
             old = await activate_resume(db, resume_id, result.markdown, n, f"mineru-{result.endpoint}")
-        logger.info("resume %s ready: %d chunks via MinerU %s in %.1fs", resume_id, n, result.endpoint,
-                    result.seconds)
+        logger.info("Resume %s is now the Active Resume, replacing %d Resume%s, after %dms", resume_id,
+                    len(old), "" if len(old) == 1 else "s", elapsed_ms(started))
     except Exception as e:
         msg = str(e) if isinstance(e, MinerUError) else "processing failed, please try again"
-        logger.exception("resume %s failed", resume_id)
+        logger.exception("Resume %s failed after %dms", resume_id, elapsed_ms(started))
         if inserted:
             await asyncio.to_thread(delete_resume_chunks, milvus, owner, [resume_id])
         async with AsyncSessionLocal() as db:
@@ -119,5 +128,6 @@ async def cleanup_resumes(old_resumes: list[ResumeRef], owner: str, milvus: Milv
                 await asyncio.to_thread(storage.delete, r.file_key)
         async with AsyncSessionLocal() as db:
             await delete_resume_rows(db, ids)
+        logger.info("Removed %d replaced Resume%s: %s", len(ids), "" if len(ids) == 1 else "s", ids)
     except Exception:
         logger.exception("cleanup of replaced resumes %s failed", ids)

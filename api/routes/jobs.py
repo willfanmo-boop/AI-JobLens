@@ -33,7 +33,7 @@ async def fetch_jobs(request: JobFetchRequest, http_request: Request):
             ),
         )
     except Exception as e:
-        logger.error(f"Job fetch failed: {e}")
+        logger.exception("Job fetch failed")
         raise HTTPException(status_code=500, detail=str(e))
 
 

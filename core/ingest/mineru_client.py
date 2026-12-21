@@ -78,12 +78,13 @@ class MinerUClient:
         data = self._data(await http.post(f"{self.base_url}/api/v4/file-urls/batch", json=body))
         batch_id, upload_url = data["batch_id"], data["file_urls"][0]
         await self._upload(upload_url, content)
+        logger.info("MinerU precise task %s submitted (%d bytes)", batch_id, len(content))
 
         async def poll():
             data = self._data(await http.get(f"{self.base_url}/api/v4/extract-results/batch/{batch_id}"))
             return (data.get("extract_result") or [{}])[0]
 
-        result = await self._wait(poll)
+        result = await self._wait(poll, f"precise task {batch_id}")
         zip_bytes = (await self._download(result["full_zip_url"]))
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
             name = next((n for n in z.namelist() if n.endswith("full.md")), None)
@@ -99,11 +100,12 @@ class MinerUClient:
         data = self._data(await http.post(f"{self.base_url}/api/v1/agent/parse/file", json=body))
         task_id = data["task_id"]
         await self._upload(data["file_url"], content)
+        logger.info("MinerU agent task %s submitted (%d bytes)", task_id, len(content))
 
         async def poll():
             return self._data(await http.get(f"{self.base_url}/api/v1/agent/parse/{task_id}"))
 
-        result = await self._wait(poll)
+        result = await self._wait(poll, f"agent task {task_id}")
         return (await self._download(result["markdown_url"])).decode("utf-8")
 
     # ------------------------------------------------------------- shared
@@ -135,15 +137,24 @@ class MinerUClient:
             raise MinerUError(f"downloading MinerU result failed: HTTP {r.status_code}")
         return r.content
 
-    async def _wait(self, poll) -> dict:
-        deadline = time.monotonic() + self.timeout
+    async def _wait(self, poll, task: str) -> dict:
+        """Poll until MinerU is done; logs how polling ended (`task` names endpoint and id)."""
+        started = time.monotonic()
+        deadline = started + self.timeout
+        polls = 0
         while True:
             result = await poll()
+            polls += 1
             state = result.get("state")
+            took = f"{polls} poll{'' if polls == 1 else 's'} in {time.monotonic() - started:.1f}s"
             if state == "done":
+                logger.info("MinerU %s done after %s", task, took)
                 return result
             if state == "failed":
-                raise MinerUError(f"MinerU could not parse the file: {result.get('err_msg') or 'unknown error'}")
+                reason = result.get("err_msg") or "unknown error"
+                logger.warning("MinerU %s failed after %s: %s", task, took, reason)
+                raise MinerUError(f"MinerU could not parse the file: {reason}")
             if time.monotonic() > deadline:
+                logger.warning("MinerU %s timed out after %s (last state: %s)", task, took, state)
                 raise MinerUError(f"MinerU timed out after {self.timeout:.0f}s (last state: {state})")
             await asyncio.sleep(self.poll_interval)

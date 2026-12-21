@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ ALLOWED_TYPES = {
 }
 MAX_BYTES = 10 * 1024 * 1024  # MinerU's token-free endpoint caps files at 10 MB
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/resume", tags=["resume"])
 
 
@@ -38,6 +40,8 @@ async def upload_resume(request: Request, background: BackgroundTasks, file: Upl
 
     filename = file.filename if (file.filename or "").lower().endswith(suffix) else f"resume{suffix}"
     resume_id, owner = str(uuid4()), owner_id(identity)
+    # the file name is often the person's name: never logged
+    logger.info("Resume upload received: resume=%s type=%s size=%d bytes", resume_id, suffix[1:], len(content))
     key = resume_file_key(owner, resume_id, filename)
     state = request.app.state
     await asyncio.to_thread(state.storage.put, key, content, ALLOWED_TYPES[suffix])

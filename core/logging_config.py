@@ -21,7 +21,8 @@ reloader process never imports the app, so its few lines keep uvicorn's format.
 An unknown `LOG_LEVEL` falls back to INFO with a warning rather than stopping startup.
 
 User text (messages, Task text) is logged at INFO through `truncate`, in full only at
-DEBUG; Resume content is never logged at any level (ids and counts only).
+DEBUG; Resume content and Resume File names are never logged at any level (ids and
+counts only).
 """
 import logging
 import os

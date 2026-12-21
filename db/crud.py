@@ -19,19 +19,27 @@ _UPSERT_FIELDS = (
 )
 
 
-async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> int:
+@dataclass(frozen=True)
+class UpsertCounts:
+    """What upsert_jobs did: Job Postings first seen, and known ones whose description changed."""
+    new: int = 0
+    changed: int = 0
+
+
+async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     """Insert new Job Postings and refresh existing ones (matched by job_url).
 
     A posting whose description changed goes back to index_status='pending' so
-    the indexer re-embeds it. Returns the number of newly inserted postings.
+    the indexer re-embeds it.
     """
     if not job_dicts:
-        return 0
+        return UpsertCounts()
     rows = list({r["job_url"]: r for r in (_to_row(j) for j in job_dicts if j.get("job_url"))}.values())
     if not rows:
-        return 0
+        return UpsertCounts()
     urls = [r["job_url"] for r in rows]
-    existing = set((await db.execute(select(Job.job_url).where(Job.job_url.in_(urls)))).scalars())
+    existing = dict((await db.execute(
+        select(Job.job_url, Job.description).where(Job.job_url.in_(urls)))).tuples().all())
 
     stmt = mysql_insert(Job).values(rows)
     # Ordered: MySQL evaluates assignments left to right, so index_status must
@@ -45,7 +53,8 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> int:
     ])
     await db.execute(stmt)
     await db.commit()
-    return len(rows) - len(existing)
+    changed = sum(1 for r in rows if r["job_url"] in existing and existing[r["job_url"]] != r["description"])
+    return UpsertCounts(new=len(rows) - len(existing), changed=changed)
 
 
 async def get_pending_jobs(db: AsyncSession, limit: int) -> list[Job]:
