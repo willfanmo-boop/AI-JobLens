@@ -188,7 +188,7 @@ async def get_all_sessions(db: AsyncSession, identity: Identity):
         stmt = select(Session).where(Session.anon_id == identity.anon_id)
     else:
         stmt = select(Session).where(Session.user_id == identity.user_id)
-    result = await db.execute(stmt)
+    result = await db.execute(stmt.order_by(Session.updated_at.desc()))
     return result.scalars().all()
 
 async def save_history(db: AsyncSession, session_id: str, identity: Identity, title: str, message: list):

@@ -81,7 +81,7 @@ async def list_sessions(db: AsyncSession = Depends(get_db), identity = Depends(g
             "session_id": s.id,
             "title": s.title or "New Chat",
             "messages": messages,
-            "updated_at": s.updated_at,
+            "updated_at": int(s.updated_at.timestamp() * 1000),  # ms epoch, compared with Date.now() by the chat page
         })
     return {"sessions": result}
 
