@@ -16,6 +16,7 @@ import pandas as pd
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
+from core.logging_config import truncate
 from core.market import skills as skill_vocab
 from core.market.stats import EXPIRY_DAYS, BreakdownField, JobFilter, Operation, prepare, run
 
@@ -135,7 +136,8 @@ async def _pandas_fallback(df: pd.DataFrame, question: str) -> str:
     # fallback 只接收当前职位表的分析视图，并隐藏技能抽取等内部字段。
     from langchain_experimental.agents.agent_toolkits import create_pandas_dataframe_agent
 
-    logger.info("market question not covered by fixed statistics, using pandas agent: %s", question)
+    logger.info("market question not covered by fixed statistics, using pandas agent: %r", truncate(question))
+    logger.debug("market question in full: %r", question)
     view = df.drop(columns=["skills", "chunk_text", "index_error", "index_status", "indexed_at",
                             "extraction_method"], errors="ignore")
     prefix = ("You answer ONLY from this DataFrame of scraped job postings: always run pandas code on `df` "

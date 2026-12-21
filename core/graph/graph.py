@@ -17,9 +17,11 @@ the query. Dependencies (classifier, answer LLM, market statistics) are injected
 graph can be compiled once at startup; per-request ones come in ChatContext.
 
 Each step logs at INFO (#25): the classification (Tasks, Intents, Target Roles, Unanswered
-Parts), each Task's retrieval (filters, how many Job Postings or Resume chunks, duration) and
-the answer (batches, duration). Task text is truncated at INFO and full only at DEBUG; Resume
-content is never logged.
+Parts), each Task's retrieval (filters, how many Job Postings or Resume Chunks, a Target Role
+pool's size, or why it was answered without retrieval, and its duration) and the answer
+(batches and duration, or fixed replies without an answer call). Task text is truncated at INFO
+and full only at DEBUG, as are the Job Postings and market statistics found; Resume content is
+never logged, so Resume Chunks and the Resume Match query appear only as counts.
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ from langgraph.types import Send
 from core.graph.state import (ChatContext, ChatState, MessageDecision, JobHit, Task, TaskInput, TaskResult,
                               UnansweredPart)
 from core.ingest.resume_markdown import resume_match_query
-from core.logging_config import truncate
+from core.logging_config import elapsed_ms, truncate
 from core.retrieval_config import AnswerSettings, RetrievalSettings, load_answer_config, load_retrieval_config
 
 log = logging.getLogger(__name__)
@@ -203,10 +205,6 @@ def answer_context(results: list[TaskResult], unanswered: Sequence[UnansweredPar
     return head + "\n\n".join(sections)
 
 
-def _ms(since: float) -> int:
-    return round((time.perf_counter() - since) * 1000)
-
-
 def _counted(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {plural or noun + 's'}"
 
@@ -214,7 +212,7 @@ def _counted(n: int, noun: str, plural: str | None = None) -> str:
 def _log_classification(tasks: list[Task], unanswered: list[UnansweredPart], started: float) -> None:
     """INFO: the Tasks, Intents, Target Roles and Unanswered Parts, text truncated; DEBUG: the full text."""
     log.info("classified %s, %s in %dms", _counted(len(tasks), "Task"),
-             _counted(len(unanswered), "Unanswered Part"), _ms(started))
+             _counted(len(unanswered), "Unanswered Part"), elapsed_ms(started))
     for i, t in enumerate(tasks, 1):
         role = f" target_role={t.target_role!r}" if t.target_role else ""
         log.info("Task %d/%d %s: %r%s", i, len(tasks), t.intent, truncate(t.search_query), role)
@@ -224,22 +222,27 @@ def _log_classification(tasks: list[Task], unanswered: list[UnansweredPart], sta
         log.debug("Unanswered Part in full: %r", u.text)
 
 
+_NOT_RETRIEVED = {NO_RESUME: "no Active Resume", RESUME_PROCESSING: "Resume still processing"}
+
+
 def _log_retrieval(index: int, result: TaskResult, started: float) -> None:
     """INFO: what one Task's retrieval found (counts only, never Resume text), its filters and duration."""
     task = result.task
-    where = f"Task {index + 1} {task.intent}"
+    task_label = f"Task {index + 1} {task.intent}"
     if result.reply:
-        why = "Resume still processing" if result.reply == RESUME_PROCESSING else "no Active Resume"
-        log.info("%s not retrieved: %s", where, why)
+        log.info("%s not retrieved: %s", task_label, _NOT_RETRIEVED.get(result.reply, "fixed reply"))
         return
     if result.jobs is not None:
-        found = _counted(len(result.jobs), "Job Posting")
+        retrieved = _counted(len(result.jobs), "Job Posting")
+        log.debug("%s Job Postings: %s", task_label, [(h.job_id, h.title) for h in result.jobs])
     elif result.snippets is not None:
-        found = _counted(len(result.snippets), "Resume chunk")
+        # Resume Chunks are Resume content: counted, never shown
+        retrieved = _counted(len(result.snippets), "Resume Chunk")
     else:
-        found = f"market statistics ({len(result.market or '')} chars)"
+        retrieved = f"market statistics ({len(result.market or '')} chars)"
+        log.debug("%s market statistics in full: %r", task_label, result.market)
     filters = task.filters.model_dump(exclude_none=True)
-    log.info("%s retrieved %s in %dms%s%s", where, found, _ms(started),
+    log.info("%s retrieved %s in %dms%s%s", task_label, retrieved, elapsed_ms(started),
              f", filters={filters}" if filters else "",
              ", Target Role shortfall" if result.target_role_shortfall else "")
 
@@ -343,7 +346,7 @@ def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn
             start += sum(len(r.jobs or []) for r in batch)
         started = time.perf_counter()
         content = "\n\n".join(await asyncio.gather(*calls))
-        log.info("answered in %s in %dms", _counted(len(batches), "batch", "batches"), _ms(started))
+        log.info("answered in %s in %dms", _counted(len(batches), "batch", "batches"), elapsed_ms(started))
         return {"messages": [AIMessage(content=content, additional_kwargs={"retrieval": resolved})],
                 "last_job_ids": shown}
 

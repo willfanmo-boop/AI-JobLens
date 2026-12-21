@@ -26,6 +26,7 @@ DEBUG; Resume content is never logged at any level (ids and counts only).
 import logging
 import os
 import sys
+import time
 from contextvars import ContextVar
 from typing import TextIO
 
@@ -60,10 +61,15 @@ UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 INFO_TEXT_CHARS = 200
 
 
-def truncate(text: str, limit: int = INFO_TEXT_CHARS) -> str:
-    """`text` as an INFO line shows it: on one line, cut to `limit` characters."""
+def truncate(text: str) -> str:
+    """`text` as an INFO line shows it: on one line, cut to INFO_TEXT_CHARS characters."""
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[:limit] + "..."
+    return text if len(text) <= INFO_TEXT_CHARS else text[:INFO_TEXT_CHARS] + "..."
+
+
+def elapsed_ms(started: float) -> int:
+    """Milliseconds since `started`, a `time.perf_counter()` reading."""
+    return round((time.perf_counter() - started) * 1000)
 
 
 class _SharedHandler(logging.StreamHandler):

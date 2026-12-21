@@ -1,3 +1,9 @@
+"""Chat endpoints: a message runs the chat graph (core/graph/graph.py) over the session's history.
+
+Per chat request it logs at INFO (#25): the session, how many earlier messages it has, the Active
+Resume (its id, `processing` while an upload is indexed, or `none`) and the message truncated;
+the full message only at DEBUG. When the graph returns it logs the graph's total duration.
+"""
 import logging
 from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -8,7 +14,7 @@ import time
 from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
 from core.graph.retrieval import MilvusRetriever
 from core.graph.state import ActiveResume, ChatContext
-from core.logging_config import truncate
+from core.logging_config import elapsed_ms, truncate
 from core.rag.resume_indexer import owner_id
 from db.crud import get_session, save_history, delete_session, delete_all_sessions, get_all_sessions, get_resume, get_latest_resume
 from db.session import get_db
@@ -64,7 +70,7 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         # the graph is compiled once at startup (main.py lifespan)
         started = time.perf_counter()
         result = await state.chat_graph.ainvoke({"messages": history[-10:]}, context=ctx)
-        logger.info("chat graph finished in %.0fms", (time.perf_counter() - started) * 1000)
+        logger.info("chat graph finished in %dms", elapsed_ms(started))
         ai_message = result["messages"][-1]
         history.append(ai_message)
         title = history[0].content[:20]

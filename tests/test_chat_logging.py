@@ -107,7 +107,16 @@ def test_each_task_logs_its_filters_result_count_and_duration_under_the_request_
     lines = _lines(log_output, request_id)
     assert any(re.search(r"Task 1 job_search retrieved 1 Job Posting in \d+ms, "
                          r"filters=\{'location': 'Toronto'\}$", l) for l in lines)
-    assert any(re.search(r"Task 2 resume_lookup retrieved 1 Resume chunk in \d+ms$", l) for l in lines)
+    assert any(re.search(r"Task 2 resume_lookup retrieved 1 Resume Chunk in \d+ms$", l) for l in lines)
+
+
+def test_a_market_analysis_task_logs_the_size_of_its_statistics(log_output, chat):
+    request_id = chat(decision=MessageDecision(tasks=[TaskDecision(intent="market_analysis",
+                                                                   search_query="top skills for data jobs")]),
+                      message="top skills for data jobs")
+
+    assert any(re.search(r"Task 1 market_analysis retrieved market statistics \(12 chars\) in \d+ms$", l)
+               for l in _lines(log_output, request_id))
 
 
 def test_a_task_without_an_active_resume_logs_why_it_was_not_retrieved(log_output, chat):
