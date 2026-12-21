@@ -12,20 +12,26 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from core.logging_config import configure_logging
+from core.logging_config import NOISY_LOGGERS, UVICORN_LOGGERS, configure_logging
 from main import app
 
 
 @pytest.fixture
 def log_output():
-    """Configure logging onto an in-memory stream; restore the root logger after."""
-    root = logging.getLogger()
-    handlers, level = root.handlers[:], root.level
+    """Configure logging onto an in-memory stream; restore every logger it touches."""
+    names = ["", *UVICORN_LOGGERS, *NOISY_LOGGERS]
+    saved = {
+        n: (logging.getLogger(n).handlers[:], logging.getLogger(n).level, logging.getLogger(n).propagate)
+        for n in names
+    }
     stream = io.StringIO()
     configure_logging(stream=stream)
     yield stream
-    root.handlers[:] = handlers
-    root.setLevel(level)
+    for n, (handlers, level, propagate) in saved.items():
+        logger = logging.getLogger(n)
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
+        logger.propagate = propagate
 
 
 def test_response_and_request_line_carry_the_same_request_id(log_output):
@@ -52,7 +58,7 @@ def test_an_incoming_request_id_is_reused(log_output):
 @pytest.fixture
 def logging_app():
     """An app whose routes log through a module logger, as existing modules do."""
-    from fastapi import FastAPI
+    from fastapi import BackgroundTasks, FastAPI
 
     from api.middleware import RequestLoggingMiddleware
 
@@ -68,6 +74,15 @@ def logging_app():
     @probe.get("/fails")
     async def fails():
         raise RuntimeError("Milvus went away")
+
+    @probe.post("/ingest", status_code=202)
+    async def ingest(background_tasks: BackgroundTasks):
+        def ingest_resume():
+            module_logger.info("Resume ingest started")
+            raise RuntimeError("MinerU timed out")
+
+        background_tasks.add_task(ingest_resume)
+        return {}
 
     return TestClient(probe)
 
@@ -97,3 +112,29 @@ def test_an_unhandled_exception_is_logged_with_its_traceback_under_the_request_i
     assert "Traceback (most recent call last)" in output
     assert "RuntimeError: Milvus went away" in output
     assert f"[{request_id}] api.middleware: GET /fails 500" in output
+
+
+def test_background_work_logs_after_the_request_line_and_its_failure_keeps_the_id(
+    log_output, logging_app
+):
+    response = logging_app.post("/ingest")
+
+    assert response.status_code == 202
+    request_id = response.headers["X-Request-ID"]
+    lines = log_output.getvalue().splitlines()
+    request_line = next(i for i, l in enumerate(lines) if "POST /ingest 202" in l)
+    ingest_line = next(i for i, l in enumerate(lines) if "Resume ingest started" in l)
+    assert request_line < ingest_line
+    assert f"ERROR [{request_id}] api.middleware: Unhandled exception in POST /ingest" in (
+        log_output.getvalue()
+    )
+    assert "[-]" not in log_output.getvalue()
+
+
+def test_an_unknown_log_level_falls_back_to_info(monkeypatch, log_output):
+    monkeypatch.setenv("LOG_LEVEL", "VERBOSE")
+
+    configure_logging(stream=log_output)
+
+    assert logging.getLogger().level == logging.INFO
+    assert "Unknown LOG_LEVEL 'VERBOSE'" in log_output.getvalue()

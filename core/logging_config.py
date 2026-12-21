@@ -15,13 +15,18 @@ started it. `RequestIdFilter`, attached to the handler, copies it onto every rec
 Our code logs at `LOG_LEVEL` (default INFO); chatty third-party libraries are held
 at WARNING. uvicorn's loggers lose their own handlers and propagate to root, so its
 startup and error lines share the format. Its access log is held at WARNING: the
-middleware's per-request line already says the same, with the request id.
+middleware's per-request line already says the same, with the request id, so
+`--access-log` / `--no-access-log` have no visible effect. Under `--reload` the
+reloader process never imports the app, so its few lines keep uvicorn's format.
+An unknown `LOG_LEVEL` falls back to INFO with a warning rather than stopping startup.
 """
 import logging
 import os
 import sys
 from contextvars import ContextVar
 from typing import TextIO
+
+from dotenv import load_dotenv
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
@@ -43,10 +48,14 @@ NOISY_LOGGERS = (
     "sentence_transformers",
     "transformers",
     "huggingface_hub",
-    "multipart",
+    "python_multipart",
     "uvicorn.access",
 )
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+class _SharedHandler(logging.StreamHandler):
+    """The handler `configure_logging` installs; a later call replaces it."""
 
 
 class RequestIdFilter(logging.Filter):
@@ -59,16 +68,21 @@ class RequestIdFilter(logging.Filter):
 
 def configure_logging(stream: TextIO | None = None) -> None:
     """Install the shared handler on the root logger; safe to call more than once."""
+    load_dotenv()  # LOG_LEVEL may come from .env; don't rely on another module loading it
     root = logging.getLogger()
-    for handler in [h for h in root.handlers if getattr(h, "_job_lens", False)]:
+    for handler in [h for h in root.handlers if isinstance(h, _SharedHandler)]:
         root.removeHandler(handler)
 
-    handler = logging.StreamHandler(stream or sys.stderr)
-    handler._job_lens = True  # marks the handler a later call replaces
+    handler = _SharedHandler(stream or sys.stderr)
     handler.setFormatter(logging.Formatter(LOG_FORMAT, DATE_FORMAT))
     handler.addFilter(RequestIdFilter())
     root.addHandler(handler)
-    root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+    level_name = os.getenv("LOG_LEVEL", "INFO").strip().upper()
+    if isinstance(logging.getLevelName(level_name), int):
+        root.setLevel(level_name)
+    else:
+        root.setLevel(logging.INFO)
+        logging.getLogger(__name__).warning("Unknown LOG_LEVEL %r; using INFO", level_name)
 
     for name in UVICORN_LOGGERS:
         uvicorn_logger = logging.getLogger(name)

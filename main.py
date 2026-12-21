@@ -15,7 +15,7 @@ from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
 from api.routes.resume import router as resume_router
 from api.routes.auth import router as auth_router
-from api.middleware import RequestLoggingMiddleware
+from api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
 from core.logging_config import configure_logging
 
 configure_logging()
@@ -57,7 +57,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Request-ID"],
+    expose_headers=[REQUEST_ID_HEADER],
 )
 # Added last so it is outermost: the request id is set before CORS and the routes run.
 app.add_middleware(RequestLoggingMiddleware)
