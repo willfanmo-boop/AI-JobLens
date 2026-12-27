@@ -38,7 +38,10 @@ class WatchedSearchConfig:
 
 def _watched_search(raw: dict, caps: dict[str, int], path: Path) -> WatchedSearch:
     term, location = str(raw.get("search_term") or "").strip(), str(raw.get("location") or "").strip()
-    boards = tuple(raw.get("boards") or ())
+    boards = raw.get("boards") or ()
+    if not isinstance(boards, list | tuple):
+        raise ValueError(f"{path}: Watched Search {term!r} needs boards as a list, got {boards!r}")
+    boards = tuple(boards)
     if not term or not location or not boards:
         raise ValueError(f"{path}: a Watched Search needs a search_term, a location and boards: {raw}")
     unknown = [b for b in boards if b not in caps]

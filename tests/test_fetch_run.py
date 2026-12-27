@@ -23,7 +23,7 @@ from db.crud import UpsertCounts
 from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, log_lines
 
 NOW = datetime(2026, 12, 27, 9, 0)
-LOOK_BACK_HOURS = EXPIRY_DAYS * 24  # 720 once an Expired Job Posting is 30 days old (#29)
+LOOK_BACK_HOURS = 720  # the Expired Job Posting window, 30 days (#29)
 
 CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("software engineer", "Canada", ("linkedin", "indeed")),

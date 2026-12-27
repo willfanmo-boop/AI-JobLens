@@ -52,6 +52,7 @@ def test_the_shipped_config_watches_the_cs_roles_in_canada_on_linkedin_and_indee
     ("{min: 15, max: 30}", "{min: -1, max: 30}"),
     ("boards: [indeed]", "boards: []"),
     ("boards: [indeed]", "boards: [glassdoor]"),  # a board with no cap
+    ("boards: [indeed]", "boards: indeed"),  # a scalar, not a list
     ("search_term: data engineer", "search_term: ''"),
     ("location: Canada, boards: [indeed]", "boards: [indeed]"),
     ("daily_quota: 25\n", ""),

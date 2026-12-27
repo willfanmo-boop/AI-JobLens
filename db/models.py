@@ -124,7 +124,7 @@ class FetchRun(Base):
     __tablename__ = "fetch_runs"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # NULL: cut short
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # NULL: the process stopped mid-run
     trigger: Mapped[str] = mapped_column(String(16), nullable=False)  # scheduled | manual
 
 

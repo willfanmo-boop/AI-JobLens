@@ -15,7 +15,7 @@ from pymilvus import MilvusClient
 
 from core.embedding import Embedder
 from core.logging_config import elapsed_ms, truncate
-from core.rag.job_indexer import IndexReport, delete_expired_jobs, index_pending_jobs
+from core.rag.job_indexer import EXPIRY_DAYS, IndexReport, delete_expired_jobs, index_pending_jobs
 from db.crud import UpsertCounts, upsert_jobs
 from db.session import AsyncSessionLocal
 
@@ -76,9 +76,9 @@ async def fetch_and_store_jobs(
         search_term=search_term,
         location=location,
         results_wanted=results_wanted,
-        hours_old=720,
+        hours_old=EXPIRY_DAYS * 24,  # never ask for already Expired Job Postings
         country_indeed="Canada",
-        linkedin_fetch_description=True,
+        fetch_description=True,
     )
     logger.info("Scraped %d Job Postings in %dms", len(jobs_df), elapsed_ms(stage_started))
 
