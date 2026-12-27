@@ -1,0 +1,45 @@
+# Watched Searches (see GLOSSARY.md): each Fetch Run fetches every one of them on every job board it
+# names. One search term per Watched Search; the comments group them by role family.
+# Validated at startup (core/watched_search_config.py): an invalid file stops the app.
+
+# Job Postings requested per Watched Search x job board per day of look-back. An estimate: a pair whose
+# Fetch Run records show it returned exactly what it requested was truncated, so raise this.
+daily_quota: 25
+
+# The most one Watched Search x job board requests, however long the look-back. LinkedIn throttles
+# early (JobSpy fetches each description page with no delay), so its cap is lower.
+board_caps:
+  linkedin: 100
+  indeed: 300
+
+# A random pause from this range (seconds) between two Watched Searches. Lengthen it if LinkedIn
+# starts throttling.
+pause_seconds:
+  min: 15
+  max: 30
+
+# The country Indeed searches in.
+indeed_country: Canada
+
+watched_searches:
+  # Software engineering
+  - {search_term: software engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: software developer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: backend engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: frontend developer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: full stack developer, location: Canada, boards: [linkedin, indeed]}
+
+  # Data and AI
+  - {search_term: data engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: machine learning engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: AI engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: data scientist, location: Canada, boards: [linkedin, indeed]}
+
+  # Infrastructure and operations
+  - {search_term: devops, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: site reliability engineer, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: cloud engineer, location: Canada, boards: [linkedin, indeed]}
+
+  # Early career
+  - {search_term: software engineer intern, location: Canada, boards: [linkedin, indeed]}
+  - {search_term: new grad software, location: Canada, boards: [linkedin, indeed]}

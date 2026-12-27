@@ -18,7 +18,7 @@ dependencies = [
     "SQLAlchemy>=2.0.0",
     "asyncmy>=0.2.0",
     "pydantic[email]>=2.0.0",
-    "python-jobspy>=1.1.12",
+    "python-jobspy==1.5.0",
     "python-multipart>=0.0.29",
     "greenlet>=3.5.5",
     "argon2-cffi>=25.1.0",

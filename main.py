@@ -17,6 +17,7 @@ from core.graph import build_default_chat_graph
 from core.logging_config import configure_logging
 from core.storage import get_storage
 from core.vectorstore.milvus import ensure_collections, get_client
+from core.watched_search_config import load_watched_search_config
 from db.models import Base
 from db.session import engine
 
@@ -26,6 +27,11 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # An invalid Watched Search config fails startup before any service is touched.
+    app.state.watched_search_config = load_watched_search_config()
+    logger.info("Watched Search config ready: %d Watched Searches.",
+                len(app.state.watched_search_config.watched_searches))
+
     logger.info("Creating database tables if they don't exist...")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
