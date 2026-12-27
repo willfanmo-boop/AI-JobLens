@@ -27,7 +27,8 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
     # Milvus indexing state: pending -> indexed | failed. Re-set to pending when
-    # a re-scrape changes the description.
+    # a re-scrape changes the description. Saved without a description: empty,
+    # never indexed until a re-scrape brings one.
     index_status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending", index=True)
     indexed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     index_error: Mapped[str | None] = mapped_column(Text, nullable=True)

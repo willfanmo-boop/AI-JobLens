@@ -6,6 +6,7 @@ import pandas as pd
 from langchain_core.messages import messages_to_dict
 from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import Identity
@@ -32,8 +33,11 @@ class UpsertCounts:
 async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     """Insert new Job Postings and refresh existing ones (matched by job_url).
 
-    A posting whose description changed goes back to index_status='pending' so
-    the indexer re-embeds it.
+    A Job Posting is pending for indexing (index_status='pending') when first saved with a Job
+    Description, and again whenever a save changes its description to a non-empty one. One saved
+    without a description (missing, empty or whitespace only, stored as NULL) is kept as 'empty'
+    and never indexed, so an empty posting never enters retrieval; a later save that brings its
+    description makes it pending.
     """
     if not job_dicts:
         return UpsertCounts()
@@ -44,16 +48,23 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     existing = dict((await db.execute(
         select(Job.job_url, Job.description).where(Job.job_url.in_(urls)))).tuples().all())
 
-    stmt = mysql_insert(Job).values(rows)
+    # index_status of a first-seen posting; on a known one only the CASE below decides
+    values = [{**r, "index_status": "pending" if r["description"] is not None else "empty"} for r in rows]
+    sqlite = db.bind.dialect.name == "sqlite"  # SQLite stands in for MySQL in tests (no services in CI)
+    stmt = (sqlite_insert if sqlite else mysql_insert)(Job).values(values)
+    new = stmt.excluded if sqlite else stmt.inserted
     # Ordered: MySQL evaluates assignments left to right, so index_status must
     # compare against the OLD description before description is overwritten.
-    stmt = stmt.on_duplicate_key_update([
+    assignments = [
         ("index_status", case(
-            (Job.description.is_not_distinct_from(stmt.inserted.description), Job.index_status),
+            (new.description.is_(None), Job.index_status),
+            (Job.description.is_not_distinct_from(new.description), Job.index_status),
             else_="pending",
         )),
-        *[(f, stmt.inserted[f]) for f in _UPSERT_FIELDS],
-    ])
+        *[(f, new[f]) for f in _UPSERT_FIELDS],
+    ]
+    stmt = (stmt.on_conflict_do_update(index_elements=["job_url"], set_=dict(assignments)) if sqlite
+            else stmt.on_duplicate_key_update(assignments))
     await db.execute(stmt)
     await db.commit()
     changed = sum(1 for r in rows if r["job_url"] in existing and existing[r["job_url"]] != r["description"])
@@ -161,6 +172,12 @@ def _normalize_level(raw: str | None) -> str | None:
     return normalized  # None if unrecognized (e.g. "not applicable")
 
 
+def _description(raw) -> str | None:
+    """A Job Description, or None when it is missing, empty or whitespace only."""
+    text = str(raw) if raw else ""
+    return text if text.strip() else None
+
+
 def _to_row(j: dict) -> dict:
     def _float(val):
         try:
@@ -181,7 +198,7 @@ def _to_row(j: dict) -> dict:
         "min_amount":  _float(j.get("min_amount")),
         "max_amount":  _float(j.get("max_amount")),
         "currency":    str(j.get("currency", "")) if j.get("currency") else None,
-        "description": str(j.get("description", "")) if j.get("description") else None,
+        "description": _description(j.get("description")),
     }
 
 # ── Session ──────────────────────────────────────────────────────────────────────
