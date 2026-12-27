@@ -78,6 +78,7 @@ docker compose --profile app up -d --build
 |---|---|
 | `.env` (from `.env.example`) | Service addresses and secrets. `MINERU_API_TOKEN` is optional: without it Resumes go through MinerU's token-free API (rate-limited, files ≤ 10 MB / 20 pages). `BGE_M3_DEVICE` empty = auto (mps > cuda > cpu). `LOG_LEVEL` (default INFO) sets the level for our code; third-party libraries stay at WARNING. |
 | `config/retrieval.yaml` | Per-Intent hybrid weights (`dense` / `sparse`), result count `k`, the Target Role pool size, and the answer step's `batch_size` / `task_limit`. Change a tuned value only with new evidence in `eval/RESULTS.md`. |
+| `config/watched_searches.yaml` | The Watched Searches a Fetch Run goes over (search term, location, job boards; grouped by role family in comments), the daily quota, the per-board caps and the pause between Watched Searches. Validated at startup: an invalid file stops the app. |
 
 **Logging.** Each line logged while handling a request carries that request's id, which is also returned as the `X-Request-ID` response header. `grep` for the id to follow one chat, Resume upload or Job fetch from start to finish. Unexpected exceptions are logged with their traceback. Expected outcomes are not logged as errors: a wrong password or an invalid token is simply answered with 401. `LOG_LEVEL=DEBUG` also logs user messages and Task Search Queries in full (INFO truncates them), plus the retrieved Job Postings and market statistics. The log never holds LLM prompts or responses. To see those, turn on LangSmith tracing in `.env` (see `.env.example`) with `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY=<key>`. Every LangChain/LangGraph call is then traced with its full prompt, response and token counts.
 
@@ -144,9 +145,9 @@ core/
   rag/        Job Posting and Resume indexers
   market/     Market Analysis planner and statistics
   vectorstore/ Milvus collections and hybrid search
-  embedding.py, auth.py, storage.py, identity_merge.py, job_fetcher.py
+  embedding.py, auth.py, storage.py, identity_merge.py, job_fetcher.py, fetch_run.py
 db/           SQLAlchemy models, async session, CRUD
-config/       retrieval.yaml
+config/       retrieval.yaml, watched_searches.yaml
 eval/         Evaluation Sets, run_* scripts, RESULTS.md
 tests/        pytest suite; tests/graph/ holds chat graph tests grouped by behaviour
 scripts/      Milvus smoke test, manual indexing, graph diagram, one-off migrations

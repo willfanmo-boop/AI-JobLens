@@ -1,6 +1,7 @@
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import pandas as pd
 from langchain_core.messages import messages_to_dict
@@ -10,8 +11,11 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import Identity
-from db.models import Job, Resume, Session, User
+from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
+
+if TYPE_CHECKING:
+    from core.fetch_run import PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (
@@ -350,3 +354,31 @@ async def get_user_by_id(db: AsyncSession, user_id: int) -> User | None:
     stmt = select(User).where(User.id == user_id)
     result = await db.execute(stmt)
     return result.scalars().one_or_none()
+
+
+# ── Fetch Runs ───────────────────────────────────────────────────────────────────
+class MySqlFetchRunStore:
+    """The Fetch Run record store (`core.fetch_run.FetchRunStore`) in MySQL. Each call commits on its
+    own session, so the pairs already recorded survive a Fetch Run that is cut short."""
+
+    def __init__(self, session_factory=AsyncSessionLocal):
+        self._session_factory = session_factory
+
+    async def start(self, started_at: datetime, trigger: str) -> int:
+        async with self._session_factory() as db:
+            run = FetchRun(started_at=started_at, trigger=trigger)
+            db.add(run)
+            await db.flush()  # assigns the id; read it before commit expires the row
+            run_id = run.id
+            await db.commit()
+            return run_id
+
+    async def record_pair(self, run_id: int, outcome: "PairOutcome") -> None:
+        async with self._session_factory() as db:
+            db.add(FetchRunPair(fetch_run_id=run_id, **asdict(outcome)))
+            await db.commit()
+
+    async def finish(self, run_id: int, finished_at: datetime) -> None:
+        async with self._session_factory() as db:
+            await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(finished_at=finished_at))
+            await db.commit()

@@ -1,6 +1,18 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -105,3 +117,31 @@ class Resume(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, server_default=func.now())
 
 
+
+class FetchRun(Base):
+    """One Fetch Run (#31). "Last attempt" and "last success" are derived from these rows and their
+    pairs, never stored separately."""
+    __tablename__ = "fetch_runs"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # NULL: cut short
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)  # scheduled | manual
+
+
+class FetchRunPair(Base):
+    """One Watched Search × job board within a Fetch Run, recorded as soon as that pair is done."""
+    __tablename__ = "fetch_run_pairs"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    fetch_run_id: Mapped[int] = mapped_column(ForeignKey("fetch_runs.id"), nullable=False, index=True)
+    search_term: Mapped[str] = mapped_column(String(255), nullable=False)
+    location: Mapped[str] = mapped_column(String(255), nullable=False)
+    board: Mapped[str] = mapped_column(String(32), nullable=False)
+    look_back_hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    requested: Mapped[int] = mapped_column(Integer, nullable=False)
+    returned: Mapped[int] = mapped_column(Integer, nullable=False)
+    new: Mapped[int] = mapped_column(Integer, nullable=False)
+    changed: Mapped[int] = mapped_column(Integer, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+
+    __table_args__ = (Index("ix_fetch_run_pairs_pair", "search_term", "location", "board", "succeeded"),)
