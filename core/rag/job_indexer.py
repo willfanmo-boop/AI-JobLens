@@ -98,6 +98,7 @@ async def index_pending_jobs(
             ready: list[tuple[Job, str, str]] = []
             for job, ext in zip(jobs, extractions):
                 if isinstance(ext, BaseException):
+                    logger.error("Job Section extraction failed for Job Posting %s", job.id, exc_info=ext)
                     await mark_job_failed(db, job.id, f"extraction: {ext!r}")
                     failed += 1
                     continue

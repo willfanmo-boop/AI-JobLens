@@ -137,3 +137,17 @@ def test_a_failed_fetch_logs_its_traceback_under_the_request_id(log_output, fetc
     assert f"ERROR [{request_id}] api.routes.jobs: Job fetch failed" in output
     assert "Traceback (most recent call last)" in output
     assert "RuntimeError: LinkedIn blocked the scraper" in output
+
+
+def test_a_job_posting_whose_extraction_raises_logs_its_traceback(log_output, fetch, monkeypatch):
+    async def extract_job_sections(description):
+        raise ValueError("unparseable Job Section")
+
+    monkeypatch.setattr(job_indexer, "extract_job_sections", extract_job_sections)
+    response, request_id = fetch(batches=[[_job(7, RULE_DESCRIPTION)]])
+
+    assert response.status_code == 200
+    output = log_output.getvalue()
+    assert f"ERROR [{request_id}] core.rag.job_indexer: Job Section extraction failed for Job Posting 7" in output
+    assert "Traceback (most recent call last)" in output
+    assert "ValueError: unparseable Job Section" in output

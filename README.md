@@ -79,6 +79,8 @@ docker compose --profile app up -d --build
 | `.env` (from `.env.example`) | Service addresses and secrets. `MINERU_API_TOKEN` is optional: without it Resumes go through MinerU's token-free API (rate-limited, files ≤ 10 MB / 20 pages). `BGE_M3_DEVICE` empty = auto (mps > cuda > cpu). `LOG_LEVEL` (default INFO) sets the level for our code; third-party libraries stay at WARNING. |
 | `config/retrieval.yaml` | Per-Intent hybrid weights (`dense` / `sparse`), result count `k`, the Target Role pool size, and the answer step's `batch_size` / `task_limit`. Change a tuned value only with new evidence in `eval/RESULTS.md`. |
 
+**Logging.** Every log line carries the id of the request that caused it (also returned as the `X-Request-ID` response header), so `grep` for that id to follow one chat, Resume upload or Job fetch through to the end; every caught exception is logged with its traceback. `LOG_LEVEL=DEBUG` also logs user messages and Task search queries in full (INFO truncates them), plus the retrieved Job Postings and market statistics. Resume content and file names are never logged. The log never holds LLM prompts or responses. To see those, turn on LangSmith tracing in `.env` with `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY=<key>` and, optionally, `LANGSMITH_PROJECT=<name>`; every LangChain/LangGraph call is then traced with its full prompt, response and token counts.
+
 ### API
 
 Most endpoints need an Identity: `Authorization: Bearer <token>` (registered user) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is public.
