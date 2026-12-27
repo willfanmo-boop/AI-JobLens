@@ -1,7 +1,8 @@
 """Pins Job fetch logging (#26): one POST /jobs/fetch can be followed in the log to completion or failure
 under its request id: the search parameters, how many Job Postings were scraped and how many of them are
 new or changed, per indexing batch how many went through Rule-based and LLM Fallback Extraction and were
-embedded and upserted, the Expired Job Postings removed, and the durations.
+embedded and upserted, the Expired Job Postings removed, and the durations. A Job Posting whose Job Section
+extraction raises is logged with its traceback while the fetch carries on (#27).
 
 Drives the real app through TestClient without its lifespan: JobSpy, the MySQL calls, the LLM, the
 embedder and Milvus are replaced by fakes; Rule-based Extraction runs for real.

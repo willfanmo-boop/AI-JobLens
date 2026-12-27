@@ -225,7 +225,7 @@ def _counted(n: int, noun: str, plural: str | None = None) -> str:
 def _log_classification(tasks: list[Task], unanswered: list[UnansweredPart], started: float) -> None:
     """INFO: the Tasks, Intents, Target Roles and Unanswered Parts, text truncated; DEBUG: the full text."""
     logger.info("classified %s, %s in %dms", _counted(len(tasks), "Task"),
-             _counted(len(unanswered), "Unanswered Part"), elapsed_ms(started))
+                _counted(len(unanswered), "Unanswered Part"), elapsed_ms(started))
     for i, t in enumerate(tasks, 1):
         role = f" target_role={t.target_role!r}" if t.target_role else ""
         logger.info("Task %d/%d %s: %r%s", i, len(tasks), t.intent, truncate(t.search_query), role)
@@ -256,8 +256,8 @@ def _log_retrieval(index: int, result: TaskResult, started: float) -> None:
         logger.debug("%s market statistics in full: %r", task_label, result.market)
     filters = task.filters.model_dump(exclude_none=True)
     logger.info("%s retrieved %s in %dms%s%s", task_label, retrieved, elapsed_ms(started),
-             f", filters={filters}" if filters else "",
-             ", Target Role shortfall" if result.target_role_shortfall else "")
+                f", filters={filters}" if filters else "",
+                ", Target Role shortfall" if result.target_role_shortfall else "")
 
 
 def build_chat_graph(*, classify: Classifier, llm: AnswerModel, market: MarketFn,
