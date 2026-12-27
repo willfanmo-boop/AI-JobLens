@@ -17,7 +17,7 @@ A single job listing scraped from an external job board, shared by all users.
 _Avoid_: Job, position, JD (when meaning the whole record)
 
 **Expired Job Posting**:
-A Job Posting posted more than 60 days ago. It is never offered by Job Search or Resume Match, but it is kept as market history.
+A Job Posting posted more than 30 days ago. It is never offered by Job Search or Resume Match, but it is kept as market history.
 _Avoid_: stale job, closed job, deleted job
 
 **Job Description**:
@@ -43,6 +43,14 @@ Transferring an anonymous visitor's Active Resume and chat sessions to the regis
 _Avoid_: account linking, migration
 
 ## Ingestion
+
+**Watched Search**:
+A single search term, with its location and job boards, kept on a standing list. Its new Job Postings are fetched again and again, so the corpus stays current without anyone asking. A group of related search terms is several Watched Searches, not one.
+_Avoid_: fetch profile, search subscription, query
+
+**Fetch Run**:
+One pass over every Watched Search on every job board it names. For each Watched Search and job board it records whether that fetch succeeded; the next Fetch Run looks back to the start of the last successful one.
+_Avoid_: scrape, crawl, sync, job update
 
 **Chunk**:
 A unit of text that is embedded and retrieved on its own; a Resume yields several, a Job Posting yields exactly one (its Title plus all its Job Sections).
