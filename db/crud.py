@@ -41,7 +41,8 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     Description, and again whenever a save changes its description to a non-empty one. One saved
     without a description (missing, empty or whitespace only, stored as NULL) is kept as 'empty'
     and never indexed, so an empty posting never enters retrieval; a later save that brings its
-    description makes it pending.
+    description makes it pending. A later save without a description keeps the stored one and the
+    posting's index_status.
     """
     if not job_dicts:
         return UpsertCounts()
@@ -65,13 +66,15 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
             (Job.description.is_not_distinct_from(new.description), Job.index_status),
             else_="pending",
         )),
-        *[(f, new[f]) for f in _UPSERT_FIELDS],
+        # a save that could not fetch the description keeps the stored one
+        *[(f, func.coalesce(new[f], Job.description) if f == "description" else new[f]) for f in _UPSERT_FIELDS],
     ]
     stmt = (stmt.on_conflict_do_update(index_elements=["job_url"], set_=dict(assignments)) if sqlite
             else stmt.on_duplicate_key_update(assignments))
     await db.execute(stmt)
     await db.commit()
-    changed = sum(1 for r in rows if r["job_url"] in existing and existing[r["job_url"]] != r["description"])
+    changed = sum(1 for r in rows if r["job_url"] in existing and r["description"] is not None
+                  and existing[r["job_url"]] != r["description"])
     return UpsertCounts(saved=len(rows), new=len(rows) - len(existing), changed=changed)
 
 

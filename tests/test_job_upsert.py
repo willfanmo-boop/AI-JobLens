@@ -96,3 +96,20 @@ def test_an_indexed_job_posting_is_pending_again_only_when_its_description_chang
     assert unchanged == []
     assert changed == 1
     assert pending == [URL]
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_a_later_save_without_a_description_keeps_the_stored_one(jobs_db, indexed):
+    async def scenario(db):
+        await upsert_jobs(db, [_posting(DESCRIPTION)])
+        if indexed:
+            await _mark_all_indexed(db)
+        counts = await upsert_jobs(db, [_posting("")])
+        stored = (await db.execute(select(Job.description))).scalar_one()
+        return counts.changed, stored, await _pending_urls(db)
+
+    changed, stored, pending = jobs_db(scenario)
+
+    assert changed == 0
+    assert stored == DESCRIPTION
+    assert pending == ([] if indexed else [URL])
