@@ -4,28 +4,43 @@ Per chat request it logs at INFO (#25): the session, how many earlier messages i
 Resume (its id, `processing` while an upload is indexed, or `none`) and the message truncated;
 the full message only at DEBUG. When the graph returns it logs the graph's total duration.
 """
-import logging
-from uuid import uuid4
-from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from langchain_core.messages import HumanMessage, messages_from_dict
 import json
+import logging
 import time
-from api.schemas import ChatRequest, ChatResponse, MessageRecord, HistoryResponse
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from langchain_core.messages import HumanMessage, messages_from_dict
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.deps import get_identity
+from api.schemas import ChatRequest, ChatResponse, HistoryResponse, MessageRecord
 from core.graph.retrieval import MilvusRetriever
 from core.graph.state import ActiveResume, ChatContext
 from core.logging_config import elapsed_ms, truncate
 from core.rag.resume_indexer import owner_id
-from db.crud import get_session, save_history, delete_session, delete_all_sessions, get_all_sessions, get_resume, get_latest_resume
+from db.crud import (
+    delete_all_sessions,
+    delete_session,
+    get_all_sessions,
+    get_latest_resume,
+    get_resume,
+    get_session,
+    save_history,
+)
 from db.session import get_db
-from api.deps import Identity,get_identity
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
 @router.post("", response_model=ChatResponse)
-async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = Depends(get_db),identity = Depends(get_identity) ):
+async def chat(
+    request: ChatRequest,
+    http_request: Request,
+    db: AsyncSession = Depends(get_db),
+    identity=Depends(get_identity),
+):
 
     # Send a message to the AI Career Assistant
     session_id = request.session_id if request.session_id else str(uuid4())
@@ -51,7 +66,9 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
         #     "input": "你好",
         #     "messages": [
         #         HumanMessage(content="你好"),  # 列表第 0 个元素
-        #         AIMessage(content="你也好！很高兴为你服务。", additional_kwargs={}, response_metadata={'token_usage': {'total_tokens': 20}, 'model_name': 'gpt-4o'}, id='run-12345')
+        #         AIMessage(content="你也好！很高兴为你服务。", additional_kwargs={},
+        #                   response_metadata={'token_usage': {'total_tokens': 20}, 'model_name': 'gpt-4o'},
+        #                   id='run-12345')
         #     ]
         # }
         active = await get_resume(identity, db)
@@ -80,7 +97,7 @@ async def chat(request: ChatRequest, http_request: Request, db: AsyncSession = D
     except Exception as e:
         logger.exception("chat request failed (session_id=%s)", session_id)
         history.pop()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 def _active_resume_label(active, processing: bool) -> str:
     """The Active Resume as the request line names it: its id, `processing` or `none`."""

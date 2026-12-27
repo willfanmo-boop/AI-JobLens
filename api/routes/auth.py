@@ -2,13 +2,14 @@ import logging
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from api.schemas import RegisterRequest, LoginRequest, CheckEmailRequest, CheckEmailResponse, AuthResponse, UserOut
+
 from api.deps import get_user_id
-from db.session import get_db
+from api.schemas import AuthResponse, CheckEmailRequest, CheckEmailResponse, LoginRequest, RegisterRequest, UserOut
+from core.auth import create_access_token, hash_password, verify_password
+from core.identity_merge import merge_identity
 from db.crud import create_user, get_user_by_email, get_user_by_id
 from db.models import User
-from core.auth import verify_password, create_access_token, decode_access_token, hash_password
-from core.identity_merge import merge_identity
+from db.session import get_db
 
 logger = logging.getLogger(__name__)
 

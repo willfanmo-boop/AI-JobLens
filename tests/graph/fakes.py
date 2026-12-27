@@ -14,7 +14,6 @@ from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.retrieval_config import load_retrieval_config
 
-
 CFG = load_retrieval_config()
 
 RESUME_MD = """# JANE DOE
@@ -78,7 +77,8 @@ def log_lines(log_output, request_id):
     return [l for l in log_output.getvalue().splitlines() if f"[{request_id}]" in l]
 
 
-# This class simulates a classifier that returns a fixed intent decision based on the input decision, and records the messages it sees.
+# This class simulates a classifier that returns a fixed intent decision based on the input decision,
+# and records the messages it sees.
 class FakeClassifier:
     def __init__(self, decision: TaskDecision | MessageDecision):
         # a lone TaskDecision is a one-Task message
@@ -96,7 +96,8 @@ def _job(job_id, title="Backend Engineer"):
                   level="mid", url=f"https://jobs.example/{job_id}", text="Go and Kubernetes.")
 
 # FakeRetriever simulates a job and resume retriever for testing purposes. 
-# It can return predefined job postings or resume snippets, and records the parameters of each call for verification in tests.
+# It can return predefined job postings or resume snippets, and records the parameters of each call
+# for verification in tests.
 class FakeRetriever:
     """`jobs` answers every job search; `job_responses` instead answers them one per call, in order."""
 
@@ -133,10 +134,13 @@ class FakeMarket:
         self.questions.append(question)
         return "postings: 42"
 
-# simulate a full graph run, taking a decision object and using fake classifier, fake LLM and fake market to build the chat graph. 
-# Then it creates a chat context and passes messages to the graph for processing, returning the processing result along with various components useful for testing.
-# Return the output of the graph invocation along with the classifier, retriever, llm, and market for further inspection in tests
-# Out is the output of the graph invocation, classifier is the fake classifier used, retriever is the fake retriever used, llm is the fake LLM used, and market is the fake market used.
+# simulate a full graph run, taking a decision object and using fake classifier, fake LLM and fake market
+# to build the chat graph. Then it creates a chat context and passes messages to the graph for processing,
+# returning the processing result along with various components useful for testing.
+# Return the output of the graph invocation along with the classifier, retriever, llm, and market
+# for further inspection in tests.
+# Out is the output of the graph invocation, classifier is the fake classifier used, retriever is the fake
+# retriever used, llm is the fake LLM used, and market is the fake market used.
 def _run(decision, *, resume=None, processing=False, retriever=None, history=None, answer=None, llm=None,
          question="the question"):
     classifier, market = FakeClassifier(decision), FakeMarket()

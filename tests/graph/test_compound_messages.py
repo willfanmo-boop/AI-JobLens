@@ -7,8 +7,7 @@ import logging
 from core.graph.filters import JobFilters
 from core.graph.state import MessageDecision, TaskDecision, UnansweredPartDecision
 from core.retrieval_config import AnswerSettings
-from tests.graph.fakes import (CFG, RESUME, FakeRetriever, _context_text, _job, _job_searches, _run,
-                               _turn_record)
+from tests.graph.fakes import CFG, RESUME, FakeRetriever, _context_text, _job, _job_searches, _run, _turn_record
 
 
 def test_two_tasks_of_different_intents_each_retrieve_and_the_answer_llm_is_called_once():

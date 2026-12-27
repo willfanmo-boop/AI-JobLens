@@ -6,7 +6,6 @@ Resume content never.
 Drives the real app through TestClient without its lifespan: the session store, Resume lookups and
 MilvusRetriever are replaced, and the chat graph is built from the fakes in tests/graph/fakes.py.
 """
-import logging
 import re
 from types import SimpleNamespace
 

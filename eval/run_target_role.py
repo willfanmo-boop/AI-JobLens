@@ -39,10 +39,9 @@ from core.graph.filters import JobFilters, to_milvus_filter
 from core.ingest.resume_markdown import resume_match_query, strip_contact
 from core.retrieval_config import load_retrieval_config
 from core.vectorstore.milvus import get_client, hybrid_search
-from eval.common import DATA_DIR, read_jsonl, write_jsonl
-from eval.common import RESUME_DIR
+from eval.common import DATA_DIR, RESUME_DIR, read_jsonl, write_jsonl
 from eval.run_job_search import SNAPSHOT_COLLECTION
-from eval.run_resume_match import JUDGE_MODEL, JUDGE_PROMPT, JUDGMENTS, K, Judgment, bootstrap, ndcg
+from eval.run_resume_match import JUDGE_MODEL, JUDGE_PROMPT, JUDGMENTS, Judgment, K, bootstrap, ndcg
 
 POOL_SIZES = (30, 50, 100)
 NO_POOL = "no pool"
@@ -223,7 +222,8 @@ async def main(regen_questions: bool) -> None:
     lines = [f"Target Role in Resume Match: {n_q} questions over {len(resumes)} Synthetic Resumes, "
              f"judge {JUDGE_MODEL}, pool weights {pool_w[0]}/{pool_w[1]}, rank weights "
              f"{rm.weights[0]}/{rm.weights[1]}", "",
-             "| Configuration | Role conformance | nDCG@10 | nDCG@10 in role | results shown |", "|---|---|---|---|---|"]
+             "| Configuration | Role conformance | nDCG@10 | nDCG@10 in role | results shown |",
+             "|---|---|---|---|---|"]
     for c in configs:
         shown = mean([len(runs[qid][c]) for qid in runs])
         lines.append(f"| {c} | {mean(conf[c]):.3f} | {mean(nd[c]):.3f} | {mean(nd_in[c]):.3f} | {shown:.1f} |")

@@ -1,16 +1,16 @@
-import pandas as pd
-from langchain_core.messages import message_to_dict
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.dialects.mysql import insert as mysql_insert
-from datetime import datetime
-from sqlalchemy import select, func, case, update, delete
 import json
-from db.models import Job, Session, Resume, User
-from db.session import AsyncSessionLocal
-from langchain_core.messages import messages_to_dict
-from uuid import uuid4
 from dataclasses import dataclass
+from datetime import datetime
+
+import pandas as pd
+from langchain_core.messages import messages_to_dict
+from sqlalchemy import case, delete, func, select, update
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from api.deps import Identity
+from db.models import Job, Resume, Session, User
+from db.session import AsyncSessionLocal
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (

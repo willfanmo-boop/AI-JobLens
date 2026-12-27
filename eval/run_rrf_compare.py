@@ -23,7 +23,7 @@ from core.embedding import BGEM3Embedder
 from core.retrieval_config import load_retrieval_config
 from core.vectorstore.milvus import get_client, hybrid_search
 from eval.common import DATA_DIR, JOB_SEARCH_SET, read_jsonl
-from eval.run_job_search import K, SNAPSHOT_COLLECTION, score
+from eval.run_job_search import SNAPSHOT_COLLECTION, K, score
 
 RRF_KS = [10, 30, 60, 100]
 # 与 hybrid_search 的默认值一致：max(limit * 4, 20)，两种融合拿到的候选集完全相同
@@ -67,7 +67,8 @@ def main() -> None:
         rows[name] = (h5 / n, h10 / n, sum(rr[name]) / n)
 
     lines = [f"Job Search Evaluation Set: {len(queries)} queries, {K=}, {CANDIDATES} candidates per leg\n",
-             "| Configuration | Hit@5 | Hit@10 | MRR@10 | MRR Δ vs prod [95% CI] | top-5 overlap with prod | same top-1 |",
+             "| Configuration | Hit@5 | Hit@10 | MRR@10 | MRR Δ vs prod [95% CI] "
+             "| top-5 overlap with prod | same top-1 |",
              "|---|---|---|---|---|---|---|"]
     for name, (h5, h10, mrr) in rows.items():
         if name == prod:

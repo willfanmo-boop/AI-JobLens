@@ -15,7 +15,7 @@ from minio.deleteobjects import DeleteObject
 RESUME_BUCKET = "resume-files"
 
 
-def get_storage() -> "FileStore":
+def get_storage() -> FileStore:
     return FileStore(
         endpoint=os.getenv("MINIO_ENDPOINT", "localhost:9100"),
         access_key=os.getenv("MINIO_ACCESS_KEY", "minioadmin"),

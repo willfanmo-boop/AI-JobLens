@@ -41,8 +41,11 @@ class JobFilter(BaseModel):
     job_type: Literal["fulltime", "parttime", "contract", "internship", "temporary"] | None = None
     source: Literal["linkedin", "indeed"] | None = None
     posted_within_days: int | None = Field(None, description="Only postings from the last N days")
-    include_expired: bool = Field(False, description="True ONLY when the user asks about history, "
-                                                     f"trends or all-time numbers (postings older than {EXPIRY_DAYS} days)")
+    include_expired: bool = Field(
+        False,
+        description="True ONLY when the user asks about history, "
+        f"trends or all-time numbers (postings older than {EXPIRY_DAYS} days)",
+    )
 
     def describe(self) -> str:
         # 将结构化过滤条件转换成可读文本，附加到结果中，说明数字的统计范围。
@@ -246,7 +249,7 @@ def skill_share(df: pd.DataFrame, f: JobFilter, skills: list[str]) -> StatsResul
             # 不认识的技能不会静默算成 0，而是通过 note 明确告诉用户。
             unknown.append(s)
             continue
-        c = int(sub["skills"].map(lambda ss: canon in ss).sum())
+        c = sum(canon in ss for ss in sub["skills"])
         rows.append({"skill": canon, "postings": c, "share": c / len(sub) if len(sub) else 0.0})
     if unknown:
         note = "; ".join(filter(None, [note, f"not in the skill vocabulary: {', '.join(unknown)}"]))

@@ -28,8 +28,7 @@ from pydantic import BaseModel, Field
 from core.embedding import BGEM3Embedder
 from core.ingest.resume_markdown import strip_contact
 from core.vectorstore.milvus import get_client
-from eval.common import DATA_DIR, read_jsonl
-from eval.common import RESUME_DIR
+from eval.common import DATA_DIR, RESUME_DIR, read_jsonl
 from eval.run_job_search import GRID, SNAPSHOT_COLLECTION, _hybrid, _single_leg
 
 K = 10
@@ -89,7 +88,7 @@ async def main() -> None:
     configs = {"dense only": lambda e: _single_leg(client, SNAPSHOT_COLLECTION, e, "dense", K),
                "sparse only": lambda e: _single_leg(client, SNAPSHOT_COLLECTION, e, "sparse", K)}
     for w in RM_GRID:
-        configs[f"hybrid {w[0]}/{w[1]}"] = (lambda w: lambda e: _hybrid(client, SNAPSHOT_COLLECTION, e, w, K))(w)
+        configs[f"hybrid {w[0]}/{w[1]}"] = lambda e, w=w: _hybrid(client, SNAPSHOT_COLLECTION, e, w, K)
     runs = {rid: {name: [str(j) for j in fn(q_emb[rid])] for name, fn in configs.items()} for rid in q_emb}
 
     texts = {}
@@ -120,7 +119,8 @@ async def main() -> None:
     strong = {name: [sum(rel[rid].get(j, 0) == 2 for j in runs[rid][name][:5]) for rid in runs] for name in configs}
 
     best = max(configs, key=lambda n: sum(scores[n]))
-    lines = [f"Resume Match: {len(runs)} Synthetic Resumes, pool of {len(cached)} judged pairs, judge {JUDGE_MODEL}", "",
+    lines = [f"Resume Match: {len(runs)} Synthetic Resumes, pool of {len(cached)} judged pairs, "
+             f"judge {JUDGE_MODEL}", "",
              "| Configuration | nDCG@10 | P@10 (score≥1) | strong fits in top 5 |", "|---|---|---|---|"]
     for n in configs:
         mark = " **← best**" if n == best else ""

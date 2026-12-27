@@ -2,7 +2,7 @@
 
 ## Tests run offline
 
-CI is `uv sync --locked` then `uv run pytest`, with no Milvus, MySQL, MinIO or OpenAI. Code reaches those through injected collaborators (graph dependencies at compile time, per-request ones in `ChatContext`), so a test passes fakes in their place. Extend the fakes already in `tests/graph/fakes.py` (`FakeClassifier` and its siblings, and `_run`, which drives one turn) before writing new ones; a fake only one module uses stays in that module.
+CI is `uv sync --locked`, `uv run ruff check .` (rules in `pyproject.toml`), then `uv run pytest`, with no Milvus, MySQL, MinIO or OpenAI. Code reaches those through injected collaborators (graph dependencies at compile time, per-request ones in `ChatContext`), so a test passes fakes in their place. Extend the fakes already in `tests/graph/fakes.py` (`FakeClassifier` and its siblings, and `_run`, which drives one turn) before writing new ones; a fake only one module uses stays in that module.
 
 Chat graph tests live in `tests/graph/`, one module per Intent (job search, resume match, resume lookup, market analysis) and per behaviour that spans Intents (Active Resume, Target Role, compound messages, answer batching, conversation history), and all drive the graph through `build_chat_graph` rather than calling single nodes.
 

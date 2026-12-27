@@ -1,22 +1,24 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import RedirectResponse
-from db.models import Base
-from db.session import engine
-from core.embedding import load_embedder_from_env
-from core.vectorstore.milvus import get_client, ensure_collections
-from core.storage import get_storage
-from core.graph import build_default_chat_graph
+
+from api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
+from api.routes.auth import router as auth_router
 from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
 from api.routes.resume import router as resume_router
-from api.routes.auth import router as auth_router
-from api.middleware import REQUEST_ID_HEADER, RequestLoggingMiddleware
+from core.embedding import load_embedder_from_env
+from core.graph import build_default_chat_graph
 from core.logging_config import configure_logging
+from core.storage import get_storage
+from core.vectorstore.milvus import ensure_collections, get_client
+from db.models import Base
+from db.session import engine
 
 configure_logging()
 logger = logging.getLogger(__name__)

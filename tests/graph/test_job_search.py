@@ -26,7 +26,8 @@ def test_a_job_search_with_no_matching_job_postings_is_still_answered_by_the_llm
 
 def test_job_postings_are_numbered_from_one_in_the_answer_context_and_recorded_in_display_order():
     d = TaskDecision(intent="job_search", search_query="backend jobs")
-    out, _, _, llm, _ = _run(d, retriever=FakeRetriever(jobs=[_job("7", "Backend Engineer"), _job("9", "Go Developer")]))
+    retriever = FakeRetriever(jobs=[_job("7", "Backend Engineer"), _job("9", "Go Developer")])
+    out, _, _, llm, _ = _run(d, retriever=retriever)
     context = _context_text(llm)
     assert "[1] Backend Engineer" in context and "[2] Go Developer" in context
     assert context.index("[1] Backend Engineer") < context.index("[2] Go Developer")

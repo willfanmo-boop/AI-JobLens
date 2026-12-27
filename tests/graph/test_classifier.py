@@ -10,7 +10,6 @@ from core.graph.filters import JobFilters
 from core.graph.state import MessageDecision, TaskDecision
 from tests.graph.fakes import RESUME, FakeRetriever, _job, _run
 
-
 # --- what the classifier reads ---
 
 def test_classifier_sees_the_most_recent_shown_job_postings_past_a_reply_that_showed_none():

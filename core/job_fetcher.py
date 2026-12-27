@@ -5,14 +5,15 @@ the request id of the /jobs/fetch that started it.
 import asyncio
 import logging
 import time
-from typing import Optional
+
 from jobspy import scrape_jobs
-from db.session import AsyncSessionLocal
-from core.logging_config import elapsed_ms, truncate
-from db.crud import upsert_jobs
 from pymilvus import MilvusClient
+
 from core.embedding import Embedder
+from core.logging_config import elapsed_ms, truncate
 from core.rag.job_indexer import IndexReport, delete_expired_jobs, index_pending_jobs
+from db.crud import upsert_jobs
+from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ async def fetch_and_store_jobs(
     milvus: MilvusClient,
     search_term: str = "software engineer",
     location: str = "Toronto,Canada",
-    site_names: Optional[list[str]] = None,
+    site_names: list[str] | None = None,
     results_wanted: int = 50,
     reindex: bool = True,
 ) -> tuple[int, IndexReport | None]:

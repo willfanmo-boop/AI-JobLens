@@ -10,14 +10,14 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import get_args
 from datetime import date, datetime
+from typing import get_args
 
 from pymilvus import MilvusClient
 
 from core.embedding import Embedder
-from core.logging_config import elapsed_ms
 from core.ingest.job_sections import Method, compose_chunk_text, extract_job_sections
+from core.logging_config import elapsed_ms
 from core.vectorstore.milvus import JOB_COLLECTION
 from db.crud import get_pending_jobs, mark_job_failed, mark_job_indexed
 from db.models import Job

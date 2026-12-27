@@ -26,7 +26,9 @@ class JobFilters(BaseModel):
 
     location: str | None = Field(None, description="City or region the user restricts to, e.g. 'Toronto'")
     is_remote: bool | None = Field(None, description="true for remote-only, false for onsite-only, null if unstated")
-    level: Literal["entry", "mid", "senior"] | None = Field(None, description="Seniority: entry (junior, new grad, intern), mid, senior (incl. staff/lead)")
+    level: Literal["entry", "mid", "senior"] | None = Field(
+        None, description="Seniority: entry (junior, new grad, intern), mid, senior (incl. staff/lead)"
+    )
 
 
 def _clean_location(value: str) -> str:

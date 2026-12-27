@@ -6,7 +6,7 @@ Job search assistant: scraped Job Postings and the user's Resume are indexed in 
 
 - Name domain concepts with the capitalised terms in `GLOSSARY.md` (Job Posting, Task, Intent, Active Resume…) in code, tests, commits and issues.
 - Each module's docstring is its design note; read it before editing the module. A chat request enters at `api/routes/chat.py` and runs `core/graph/graph.py`.
-- `uv run pytest` stays green with no services running: it is the whole of CI.
+- `uv run ruff check .` and `uv run pytest` stay green with no services running: together they are the whole of CI.
 
 ## Read before working on
 

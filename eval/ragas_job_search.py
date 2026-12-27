@@ -135,7 +135,9 @@ async def main(configs: list[str], metric_names: list[str], limit: int | None, c
     runs = json.loads(RUNS.read_text())
     missing = [c for c in configs if c not in runs[queries[0]["qid"]]]
     if missing:
-        raise SystemExit(f"no rankings for {missing} in {RUNS}; run eval.run_job_search (with --build-raw for raw-hybrid)")
+        raise SystemExit(
+            f"no rankings for {missing} in {RUNS}; run eval.run_job_search (with --build-raw for raw-hybrid)"
+        )
     texts = load_chunk_texts()
 
     client = AsyncOpenAI()

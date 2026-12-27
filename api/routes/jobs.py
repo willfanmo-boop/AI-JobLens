@@ -1,11 +1,12 @@
 import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.schemas import JobFetchRequest, JobFetchResponse, JobListResponse, JobRecord
 from core.job_fetcher import fetch_and_store_jobs
+from db.crud import count_jobs, list_jobs
 from db.session import get_db
-from db.crud import list_jobs, count_jobs
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -34,7 +35,7 @@ async def fetch_jobs(request: JobFetchRequest, http_request: Request):
         )
     except Exception as e:
         logger.exception("Job fetch failed")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("", response_model=JobListResponse)

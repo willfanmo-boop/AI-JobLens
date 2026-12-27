@@ -48,9 +48,9 @@ from pymilvus import MilvusClient
 from core.embedding import BGEM3Embedder, Embedding
 from core.ingest.job_sections import split_units
 from core.vectorstore.milvus import (
+    _DENSE_SEARCH_PARAM,  # 稠密向量检索参数：COSINE 相似度，HNSW 的 ef=128
+    _SPARSE_SEARCH_PARAM,  # 稀疏向量检索参数：IP（内积）
     JOB_COLLECTION,
-    _DENSE_SEARCH_PARAM,     # 稠密向量检索参数：COSINE 相似度，HNSW 的 ef=128
-    _SPARSE_SEARCH_PARAM,    # 稀疏向量检索参数：IP（内积）
     create_job_collection,
     get_client,
     hybrid_search,
@@ -179,11 +179,11 @@ def main(build_raw: bool, baseline: bool, snapshot: bool) -> None:
     systems["dense only"] = lambda q: _single_leg(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], "dense", K)
     systems["sparse only"] = lambda q: _single_leg(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], "sparse", K)
     for w in GRID:
-        # 注意这里的“双层 lambda”写法 (lambda w: lambda q: ...)(w)：
+        # 注意这里的默认参数写法 lambda q, w=w: ...：
         # Python 的闭包是“延迟绑定”的，如果直接写 lambda q: _hybrid(..., w, ...)，
         # 循环结束后所有 lambda 里的 w 都会变成最后一个值 (0.7, 0.3)。
-        # 外层 lambda 立刻以当前 w 调用一次，把这一轮的 w 固定下来。
-        systems[f"hybrid {w[0]}/{w[1]}"] = (lambda w: lambda q: _hybrid(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], w, K))(w)
+        # 默认参数在定义 lambda 时就求值，把这一轮的 w 固定下来。
+        systems[f"hybrid {w[0]}/{w[1]}"] = lambda q, w=w: _hybrid(client, SNAPSHOT_COLLECTION, q_emb[q["qid"]], w, K)
 
     # ---- 4. 逐个配置跑完整个评测集并计算指标 --------------------------------------
     # results：配置名 -> (Hit@5, Hit@10, MRR@10, 平均毫秒)

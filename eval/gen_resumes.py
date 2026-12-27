@@ -26,6 +26,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from eval.common import RESUME_DIR
+
 LAYOUTS = ["docx-styles", "docx-bold", "pdf-single", "pdf-two-col"]
 
 # Mostly roles the frozen Job Posting snapshot covers (Toronto/Vancouver tech), plus
@@ -93,7 +94,8 @@ def _sections(r: SyntheticResume):
     """(section title, list of (entry heading or None, lines)) in display order."""
     yield "Summary", [(None, [r.summary])]
     yield "Skills", [(None, [f"{g.group}: {', '.join(g.items)}" for g in r.skills])]
-    yield "Experience", [(f"{j.title} | {j.start} – {j.end}", [f"{j.company} | {j.location}", *[f"• {b}" for b in j.bullets]])
+    yield "Experience", [
+        (f"{j.title} | {j.start} – {j.end}", [f"{j.company} | {j.location}", *[f"• {b}" for b in j.bullets]])
                          for j in r.experience]
     if r.projects:
         yield "Projects", [(f"{p.name} | {p.tech}", [f"• {b}" for b in p.bullets]) for p in r.projects]

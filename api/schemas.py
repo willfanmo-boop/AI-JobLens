@@ -1,13 +1,12 @@
-from pydantic import BaseModel, EmailStr, Field, model_validator
-from typing import Optional
 from datetime import date, datetime
 
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 # ── Chat ──────────────────────────────────────────────────────────────────────
 
 class ChatRequest(BaseModel):
     message: str
-    session_id: Optional[str] = None
+    session_id: str | None = None
 
 
 class ChatResponse(BaseModel):
@@ -50,15 +49,15 @@ class JobRecord(BaseModel):
     source: str
     job_url: str
     title: str
-    company: Optional[str] = None
-    location: Optional[str] = None
-    is_remote: Optional[bool] = None
-    job_type: Optional[str] = None
-    job_level: Optional[str] = None
-    date_posted: Optional[date] = None
-    min_amount: Optional[float] = None
-    max_amount: Optional[float] = None
-    currency: Optional[str] = None
+    company: str | None = None
+    location: str | None = None
+    is_remote: bool | None = None
+    job_type: str | None = None
+    job_level: str | None = None
+    date_posted: date | None = None
+    min_amount: float | None = None
+    max_amount: float | None = None
+    currency: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -72,8 +71,8 @@ class JobListResponse(BaseModel):
 class UserOut(BaseModel):
     id: int
     email: EmailStr
-    name: Optional[str] = None
-    avatar_url: Optional[str] = None
+    name: str | None = None
+    avatar_url: str | None = None
     created_at: datetime
     
     model_config = {"from_attributes": True}
@@ -86,7 +85,7 @@ class AuthResponse(BaseModel):
 class RegisterRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    name: Optional[str] = None
+    name: str | None = None
     @model_validator(mode="after")
     def set_default_name(self):
         if not self.name:

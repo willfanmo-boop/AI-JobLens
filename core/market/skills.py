@@ -102,7 +102,10 @@ SKILLS: dict[str, tuple[str, list[str]]] = {
     "pandas": ("data", ["pandas"]),
     "Tableau": ("data", ["tableau"]),
     "Power BI": ("data", ["power bi", "powerbi"]),
-    "Excel": ("data", ["microsoft excel", "ms excel", "advanced excel", CASE_SENSITIVE + _L + "Excel" + r"(?! (?:at|in))" + _R]),
+    "Excel": (
+        "data",
+        ["microsoft excel", "ms excel", "advanced excel", CASE_SENSITIVE + _L + "Excel" + r"(?! (?:at|in))" + _R],
+    ),
     # ML / AI
     "Machine Learning": ("ai", ["machine learning", "ml"]),
     "Deep Learning": ("ai", ["deep learning", "neural networks", "neural network"]),
@@ -164,7 +167,7 @@ def resolve(name: str) -> str | None:
     """把用户输入的技能名称映射为标准名称，例如 ``k8s`` -> ``Kubernetes``。"""
     low = name.strip().lower()
     # 先按标准名称匹配，保证用户输入 "Python" 时直接得到规范写法。
-    for canon, (_, pats) in SKILLS.items():
+    for canon in SKILLS:
         if canon.lower() == low:
             return canon
     # 再按所有技能的识别模式匹配别名或缩写。
