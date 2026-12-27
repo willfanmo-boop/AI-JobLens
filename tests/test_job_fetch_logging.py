@@ -99,7 +99,7 @@ def test_a_fetch_logs_each_stage_in_order_under_its_request_id(log_output, fetch
         at(r"Batch 1: 3 pending Job Postings; extraction rule=2 llm=1; 3 embedded and upserted, "
            r"0 failed in \d+ms$"),
         at(r"Batch 2: 1 pending Job Posting; extraction rule=1; 1 embedded and upserted, 0 failed in \d+ms$"),
-        at(r"Removed 2 Expired Job Postings \(> 60 days\) from Milvus in \d+ms$"),
+        at(r"Removed 2 Expired Job Postings \(> 30 days\) from Milvus in \d+ms$"),
         at(r"Job fetch finished in \d+ms: 4 scraped, 3 new, 1 changed, 4 indexed "
            r"\(rule=3 llm=1\), 0 failed, 2 Expired removed$"),
         at(r"POST /jobs/fetch 200"),

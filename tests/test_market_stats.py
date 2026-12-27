@@ -1,5 +1,6 @@
-"""Fixed Market Analysis statistics on a hand-built jobs table (no DB, no LLM)."""
-from datetime import date, datetime
+"""Fixed Market Analysis statistics on a hand-built jobs table (no DB, no LLM), including the
+30-day Expired Job Posting boundary (#29)."""
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import pytest
@@ -28,7 +29,7 @@ def df():
              company="Globex", min_amount=100000, max_amount=120000),
         _job(4, "Frontend Developer", "React and TypeScript.", posted=date(2026, 9, 28), remote=True,
              level="entry", job_type="contract", source="indeed"),
-        # expired: posted more than 60 days before AS_OF
+        # expired: posted more than 30 days before AS_OF
         _job(5, "Data Engineer", "Python, Spark, Kafka.", posted=date(2026, 6, 1)),
         # no posting date: falls back to created_at (2026-09-30), so active
         _job(6, "ML Engineer", "Python, PyTorch, LLMs.", posted=None, remote=True),
@@ -39,6 +40,17 @@ def df():
 def test_expired_excluded_by_default(df):
     assert run(df, "count", JobFilter()).rows == [{"postings": 5}]
     assert run(df, "count", JobFilter(include_expired=True)).rows == [{"postings": 6}]
+
+
+def test_a_posting_31_days_old_is_expired_and_one_29_days_old_is_not():
+    rows = [_job(1, "A", "x", posted=AS_OF - timedelta(days=31)), _job(2, "B", "x", posted=AS_OF - timedelta(days=29))]
+    assert list(prepare(pd.DataFrame(rows), as_of=AS_OF)["is_expired"]) == [True, False]
+
+
+def test_market_analysis_prompts_state_30_days():
+    from core.market.planner import PLANNER_PROMPT
+    assert "postings from the last 30 days count" in PLANNER_PROMPT
+    assert "older than 30 days" in JobFilter.model_fields["include_expired"].description
 
 
 def test_filters(df):

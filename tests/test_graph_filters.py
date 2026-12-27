@@ -1,7 +1,13 @@
-"""Job Filter -> Milvus expression (core/graph/filters.py). Pure, no Milvus."""
+"""Job Filter -> Milvus expression (core/graph/filters.py), and the Expired Job Posting cutoff
+(30 days, #29) that Job Search / Resume Match retrieval and the Milvus expiry removal share. No Milvus."""
+import asyncio
+
 import pytest
 
+import core.graph.retrieval as retrieval
+import core.rag.job_indexer as job_indexer
 from core.graph.filters import JobFilters, to_milvus_filter
+from core.retrieval_config import RetrievalSettings
 
 CUTOFF = 1_700_000_000
 
@@ -78,3 +84,56 @@ def test_job_id_set_is_anded_and_travels_only_as_a_param():
 def test_absent_or_empty_job_id_set_adds_no_clause(ids):
     expr, params = to_milvus_filter(JobFilters(), CUTOFF, job_ids=ids)
     assert expr == "posted_at >= {cutoff}" and "job_ids" not in params
+
+
+NOW = 1_800_000_000
+DAY = 86400
+
+
+def test_the_expiry_window_is_30_days():
+    assert job_indexer.EXPIRY_DAYS == 30
+
+
+def _search_jobs_cutoff(monkeypatch) -> int:
+    """The cutoff MilvusRetriever.search_jobs (Job Search and Resume Match) filters Milvus with."""
+    seen = {}
+
+    def fake_hybrid_search(milvus, collection, q, weights, k, fields, expr, params):
+        seen.update(expr=expr, params=params)
+        return []
+
+    class Embedder:
+        def embed(self, texts):
+            return [object() for _ in texts]
+
+    async def no_urls(ids):
+        return {}
+
+    monkeypatch.setattr(retrieval, "hybrid_search", fake_hybrid_search)
+    monkeypatch.setattr(retrieval, "_job_urls", no_urls)
+    monkeypatch.setattr(retrieval.time, "time", lambda: NOW)
+    retriever = retrieval.MilvusRetriever(Embedder(), milvus=None, owner="o", resume_id=None)
+    asyncio.run(retriever.search_jobs("q", JobFilters(), RetrievalSettings(dense=1.0, sparse=1.0, k=5)))
+    assert seen["expr"].startswith("posted_at >= {cutoff}")
+    return seen["params"]["cutoff"]
+
+
+def test_retrieval_drops_a_posting_31_days_old_and_keeps_one_29_days_old(monkeypatch):
+    cutoff = _search_jobs_cutoff(monkeypatch)
+    assert not NOW - 31 * DAY >= cutoff  # Expired
+    assert NOW - 29 * DAY >= cutoff
+
+
+def test_expiry_removal_deletes_a_posting_31_days_old_and_not_one_29_days_old(monkeypatch):
+    class Milvus:
+        def delete(self, collection, filter, filter_params):
+            assert filter == "posted_at < {cutoff}"
+            self.cutoff = filter_params["cutoff"]
+            return {"delete_count": 0}
+
+    monkeypatch.setattr(job_indexer.time, "time", lambda: NOW)
+    milvus = Milvus()
+    job_indexer.delete_expired_jobs(milvus)
+    assert NOW - 31 * DAY < milvus.cutoff
+    assert not NOW - 29 * DAY < milvus.cutoff
+    assert milvus.cutoff == _search_jobs_cutoff(monkeypatch)

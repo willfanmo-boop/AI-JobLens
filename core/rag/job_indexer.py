@@ -3,8 +3,9 @@
 Only jobs with index_status == 'pending' are processed: Job Section extraction,
 then BGE-M3 dense + sparse embedding, then upsert into `job_postings`. A failure
 marks just that job 'failed'; the rest of the batch continues.
-Expired Job Postings (posted > 60 days ago) are removed from Milvus only; MySQL
-keeps them as market history.
+Expired Job Postings (posted > EXPIRY_DAYS = 30 days ago) are removed from Milvus only;
+MySQL keeps them as market history. EXPIRY_DAYS is the one expiry window: Job Search and
+Resume Match retrieval, this removal and Market Analysis all read it.
 """
 import asyncio
 import logging
@@ -25,7 +26,7 @@ from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
-EXPIRY_DAYS = 60
+EXPIRY_DAYS = 30
 _MAX_TEXT_BYTES = 65000  # Milvus VARCHAR limit is 65535
 
 

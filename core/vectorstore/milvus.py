@@ -67,7 +67,7 @@ def create_job_collection(client: MilvusClient, name: str = JOB_COLLECTION) -> N
     schema.add_field("level", DataType.VARCHAR, max_length=64, nullable=True)
     schema.add_field("is_remote", DataType.BOOL, nullable=True)
     schema.add_field("source", DataType.VARCHAR, max_length=64, nullable=True)
-    # unix seconds; used for the 60-day expiry delete
+    # unix seconds; used for the expiry delete (EXPIRY_DAYS in core/rag/job_indexer.py)
     schema.add_field("posted_at", DataType.INT64, nullable=True)
     client.create_collection(name, schema=schema, index_params=_vector_index_params(client),
                              consistency_level=CONSISTENCY)
