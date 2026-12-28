@@ -1,24 +1,31 @@
-"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31).
+"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #35).
 
 The one public operation is `FetchRunner.run_if_due(now, trigger)`: "run a Fetch Run if one is due at
 `now`". It returns whether it ran and, if so, each Watched Search × job board outcome. For now every
-call is due; judging due-ness and per-pair look-backs from the Fetch Run records comes later (#28).
+call is due; judging due-ness from the Fetch Run records comes later (#28).
 
 A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
   between two of them, and the boards of one Watched Search in parallel (one JobSpy call per board);
-- asks each pair for the never-succeeded defaults: a look-back of the Expired Job Posting window
-  (`EXPIRY_DAYS`, as JobSpy's `hours_old`), since asking further back would only fetch Expired Job
-  Postings, and `results_wanted = min(board cap, daily quota × look-back days)`;
+- gives each Watched Search × job board its own look-back, sent as JobSpy's `hours_old`: back to the
+  start of the last Fetch Run in which that pair succeeded, plus a 24 h buffer for Job Postings published
+  while that Fetch Run was in progress, clamped to at least 48 h (a daily Fetch Run tolerates a missed
+  day) and at most the Expired Job Posting window (`EXPIRY_DAYS`), since asking further back would only
+  fetch Expired Job Postings. A pair that never succeeded looks back the whole window. Last successes
+  come from the Fetch Run records (`FetchRunStore.last_successes`), so a board failing never leaves a
+  permanent gap while its sibling boards succeed;
+- asks each pair for `results_wanted = min(board cap, daily quota × look-back days)`, so a catch-up after
+  a long gap asks for more than a normal day without enough requests to get a board throttled;
 - judges a pair succeeded only when its board is absent from JobSpy's `attrs["errors"]` and returned at
   least one Job Posting. JobSpy does not raise when a board blocks it (a LinkedIn 429 comes back as an
   error and zero or partial rows), so a blocked board is never mistaken for a quiet day. A scrape that
   raises fails only its own pair. Rows from a failed pair are saved anyway. Nothing is retried within
   the Fetch Run: the next one's look-back covers the gap;
-- saves each pair's Job Postings through the Job fetch's upsert (`core/job_fetcher.py`) as soon as the
-  pair is done and records its outcome straight away, so a Fetch Run cut short keeps the pairs already
-  done; then, once per Fetch Run, indexes the pending Job Postings and removes Expired Job Postings
-  from Milvus, exactly as the Job fetch does;
+- saves each pair's Job Postings through the Job fetch's upsert (`core/job_fetcher.py`) as soon as that
+  pair's scrape is done, without waiting for its sibling boards, and records its outcome straight away,
+  so a Fetch Run cut short keeps the successes of the pairs already done; then, once per Fetch Run,
+  indexes the pending Job Postings and removes Expired Job Postings from Milvus, exactly as the Job
+  fetch does;
 - logs, under one id (the caller's request id, or a fresh one for a scheduled Fetch Run), a start line,
   one INFO line per pair, a WARNING per failed pair with the board's error, and one summary line that
   also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
@@ -31,6 +38,7 @@ embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
 """
 import asyncio
 import logging
+import math
 import random
 import time
 import uuid
@@ -52,8 +60,20 @@ from db.session import AsyncSessionLocal
 logger = logging.getLogger(__name__)
 
 Trigger = Literal["scheduled", "manual"]
-# A pair that has never succeeded looks back over the whole Expired Job Posting window.
-NEVER_SUCCEEDED_LOOK_BACK_HOURS = EXPIRY_DAYS * 24
+PairKey = tuple[str, str, str]  # (search term, location, job board)
+
+# The longest look-back, and that of a pair that never succeeded: the Expired Job Posting window.
+MAX_LOOK_BACK = timedelta(days=EXPIRY_DAYS)
+MIN_LOOK_BACK = timedelta(hours=48)
+LOOK_BACK_BUFFER = timedelta(hours=24)
+
+
+def look_back_hours(now: datetime, last_success: datetime | None) -> int:
+    """`clamp(now − last_success + 24 h, 48 h, 30 days)` in whole hours (rounded up), or 30 days."""
+    if last_success is None:
+        return int(MAX_LOOK_BACK / timedelta(hours=1))
+    look_back = min(max(now - last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK), MAX_LOOK_BACK)
+    return math.ceil(look_back / timedelta(hours=1))
 
 
 @dataclass(frozen=True)
@@ -89,6 +109,10 @@ class FetchRunStore(Protocol):
     async def record_pair(self, run_id: int, outcome: PairOutcome) -> None: ...
 
     async def finish(self, run_id: int, finished_at: datetime) -> None: ...
+
+    async def last_successes(self) -> dict[PairKey, datetime]:
+        """For each pair that ever succeeded, the start of the latest Fetch Run in which it did."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -126,6 +150,7 @@ class FetchRunner:
         started = time.perf_counter()
         searches = self._config.watched_searches
         logger.info("Fetch Run started: trigger=%s, %d Watched Searches", trigger, len(searches))
+        last_successes = await self._store.last_successes()  # read before this Fetch Run records any
         run_id = await self._store.start(now, trigger)
         outcomes: list[PairOutcome] = []
         warnings = 0
@@ -133,8 +158,8 @@ class FetchRunner:
             for i, search in enumerate(searches):
                 if i:
                     await self._pause(random.uniform(*self._config.pause_seconds))
-                for outcome, pair_warnings in await self._fetch_watched_search(search):
-                    await self._store.record_pair(run_id, outcome)
+                for outcome, pair_warnings in await self._fetch_watched_search(run_id, search, now,
+                                                                               last_successes):
                     outcomes.append(outcome)
                     warnings += pair_warnings
             report, expired = await index_and_expire(self._embedder, self._milvus, self._index)
@@ -150,23 +175,27 @@ class FetchRunner:
                     report.failed, expired, warnings)
         return tuple(outcomes)
 
-    async def _fetch_watched_search(self, search: WatchedSearch) -> list[tuple[PairOutcome, int]]:
-        """Scrape the boards of one Watched Search in parallel, then save and judge each pair in turn."""
-        look_back = NEVER_SUCCEEDED_LOOK_BACK_HOURS
-        wanted = {board: min(self._config.board_caps[board], self._config.daily_quota * look_back // 24)
-                  for board in search.boards}
-        scraped = await asyncio.gather(*(self._scrape_pair(search, board, look_back, wanted[board])
-                                         for board in search.boards))
-        results = []
-        for board, pair in zip(search.boards, scraped, strict=True):
-            saved = await save_job_postings(pair.rows, self._upsert, self._session_factory) if pair.rows \
-                else UpsertCounts()
-            outcome = PairOutcome(search.search_term, search.location, board, look_back, wanted[board],
-                                  len(pair.rows), saved.new, saved.changed, pair.error,
-                                  succeeded=pair.error is None and len(pair.rows) >= 1)
-            self._log_pair(outcome, pair.raised)
-            results.append((outcome, pair.warnings))
-        return results
+    async def _fetch_watched_search(self, run_id: int, search: WatchedSearch, now: datetime,
+                                    last_successes: dict[PairKey, datetime]) -> list[tuple[PairOutcome, int]]:
+        """Fetch the boards of one Watched Search in parallel; each pair is saved and recorded on its own."""
+        return list(await asyncio.gather(*(
+            self._fetch_pair(run_id, search, board,
+                             look_back_hours(now, last_successes.get((search.search_term, search.location, board))))
+            for board in search.boards)))
+
+    async def _fetch_pair(self, run_id: int, search: WatchedSearch, board: str, look_back: int
+                          ) -> tuple[PairOutcome, int]:
+        """Scrape, save, judge and record one Watched Search × job board as soon as it is done."""
+        wanted = min(self._config.board_caps[board], self._config.daily_quota * look_back // 24)
+        pair = await self._scrape_pair(search, board, look_back, wanted)
+        saved = await save_job_postings(pair.rows, self._upsert, self._session_factory) if pair.rows \
+            else UpsertCounts()
+        outcome = PairOutcome(search.search_term, search.location, board, look_back, wanted,
+                              len(pair.rows), saved.new, saved.changed, pair.error,
+                              succeeded=pair.error is None and len(pair.rows) >= 1)
+        await self._store.record_pair(run_id, outcome)
+        self._log_pair(outcome, pair.raised)
+        return outcome, pair.warnings
 
     async def _scrape_pair(self, search: WatchedSearch, board: str, look_back: int, wanted: int) -> _Scraped:
         try:

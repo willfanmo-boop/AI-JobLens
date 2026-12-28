@@ -1,10 +1,12 @@
-"""Pins the Fetch Run records (#31): create_all makes one table of Fetch Runs (start, finish, trigger) and one
-of Watched Search × job board outcomes, and the MySQL record store writes each pair as it is recorded, so a
-Fetch Run cut short before it finishes keeps the pairs already done.
+"""Pins the Fetch Run records (#31, #35): create_all makes one table of Fetch Runs (start, finish, trigger) and
+one of Watched Search × job board outcomes, and the MySQL record store writes each pair as it is recorded, so a
+Fetch Run cut short before it finishes keeps the pairs already done. Each pair's last success, the start of the
+latest Fetch Run it succeeded in, is derived from these rows.
 
 Runs `MySqlFetchRunStore` against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
 import asyncio
+from dataclasses import replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -60,3 +62,27 @@ def test_a_fetch_run_cut_short_keeps_the_pairs_already_recorded():
 
     assert runs == [(1, datetime(2026, 12, 27, 9, 0), None, "scheduled")]
     assert len(pairs) == 1
+
+
+def test_each_pairs_last_success_is_the_start_of_the_latest_fetch_run_it_succeeded_in():
+    linkedin, indeed = replace(OUTCOME, error=None, succeeded=True), replace(OUTCOME, board="indeed",
+                                                                             error=None, succeeded=True)
+    found = {}
+
+    async def scenario(store):
+        found["before"] = await store.last_successes()
+        first = await store.start(datetime(2026, 12, 20, 9, 0), "scheduled")
+        await store.record_pair(first, linkedin)
+        await store.record_pair(first, indeed)
+        second = await store.start(datetime(2026, 12, 21, 9, 0), "scheduled")
+        await store.record_pair(second, OUTCOME)  # LinkedIn failed
+        await store.record_pair(second, indeed)
+        third = await store.start(datetime(2026, 12, 22, 9, 0), "manual")  # cut short: Indeed still succeeded
+        await store.record_pair(third, indeed)
+        found["after"] = await store.last_successes()
+
+    _records(scenario)
+
+    assert found["before"] == {}
+    assert found["after"] == {("software engineer", "Canada", "linkedin"): datetime(2026, 12, 20, 9, 0),
+                              ("software engineer", "Canada", "indeed"): datetime(2026, 12, 22, 9, 0)}

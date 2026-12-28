@@ -385,3 +385,15 @@ class MySqlFetchRunStore:
         async with self._session_factory() as db:
             await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(finished_at=finished_at))
             await db.commit()
+
+    async def last_successes(self) -> dict[tuple[str, str, str], datetime]:
+        """For each Watched Search × job board that ever succeeded, the start of the latest Fetch Run it
+        succeeded in, including a Fetch Run cut short."""
+        stmt = (select(FetchRunPair.search_term, FetchRunPair.location, FetchRunPair.board,
+                       func.max(FetchRun.started_at))
+                .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
+                .where(FetchRunPair.succeeded.is_(True))
+                .group_by(FetchRunPair.search_term, FetchRunPair.location, FetchRunPair.board))
+        async with self._session_factory() as db:
+            rows = (await db.execute(stmt)).all()
+        return {(term, location, board): started for term, location, board, started in rows}
