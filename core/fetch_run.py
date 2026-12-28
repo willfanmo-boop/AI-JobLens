@@ -1,8 +1,9 @@
 """Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #35).
 
-The one public operation is `FetchRunner.run_if_due(now, trigger)`: "run a Fetch Run if one is due at
-`now`". It returns whether it ran and, if so, each Watched Search × job board outcome. For now every
-call is due; judging due-ness from the Fetch Run records comes later (#28).
+`FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
+and returns whether it ran and, if so, each Watched Search × job board outcome; for now every call is
+due, and judging due-ness from the Fetch Run records comes later (#28). `start(now, trigger)` is the
+manual Fetch Run (below). `in_progress` says whether a Fetch Run is in flight.
 
 A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
@@ -21,11 +22,10 @@ A Fetch Run:
   error and zero or partial rows), so a blocked board is never mistaken for a quiet day. A scrape that
   raises fails only its own pair. Rows from a failed pair are saved anyway. Nothing is retried within
   the Fetch Run: the next one's look-back covers the gap;
-- saves each pair's Job Postings through the Job fetch's upsert (`core/job_fetcher.py`) as soon as that
+- saves each pair's Job Postings through the shared upsert (`core/job_fetcher.py`) as soon as that
   pair's scrape is done, without waiting for its sibling boards, and records its outcome straight away,
   so a Fetch Run cut short keeps the successes of the pairs already done; then, once per Fetch Run,
-  indexes the pending Job Postings and removes Expired Job Postings from Milvus, exactly as the Job
-  fetch does;
+  indexes the pending Job Postings and removes Expired Job Postings from Milvus;
 - logs, under one id (the caller's request id, or a fresh one for a scheduled Fetch Run), a start line,
   one INFO line per pair, a WARNING per failed pair with the board's error, and one summary line that
   also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
@@ -74,7 +74,8 @@ LOOK_BACK_BUFFER = timedelta(hours=24)
 
 
 def look_back_hours(now: datetime, last_success: datetime | None) -> int:
-    """`clamp(now − last_success + 24 h, 48 h, 30 days)` in whole hours (rounded up), or 30 days."""
+    """`clamp(now − last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK, MAX_LOOK_BACK)` in whole hours
+    (rounded up), or `MAX_LOOK_BACK` when the pair never succeeded."""
     if last_success is None:
         return int(MAX_LOOK_BACK / timedelta(hours=1))
     look_back = min(max(now - last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK), MAX_LOOK_BACK)

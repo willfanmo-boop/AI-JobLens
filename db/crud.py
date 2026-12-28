@@ -15,7 +15,7 @@ from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
 
 if TYPE_CHECKING:
-    from core.fetch_run import PairOutcome
+    from core.fetch_run import PairKey, PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (
@@ -386,7 +386,7 @@ class MySqlFetchRunStore:
             await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(finished_at=finished_at))
             await db.commit()
 
-    async def last_successes(self) -> dict[tuple[str, str, str], datetime]:
+    async def last_successes(self) -> "dict[PairKey, datetime]":
         """For each Watched Search × job board that ever succeeded, the start of the latest Fetch Run it
         succeeded in, including a Fetch Run cut short."""
         stmt = (select(FetchRunPair.search_term, FetchRunPair.location, FetchRunPair.board,

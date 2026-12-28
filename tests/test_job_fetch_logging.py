@@ -27,8 +27,7 @@ from core.fetch_run import FetchRunner
 from core.ingest.job_sections import Extraction
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
 from main import app
-from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, log_lines
-from tests.test_fetch_run import FakeScrape, FakeUpsert, InMemoryFetchRunStore
+from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, FakeScrape, FakeUpsert, InMemoryFetchRunStore, log_lines
 
 RULE_DESCRIPTION = """## Responsibilities
 - Build and operate the backend services that power our payments platform end to end.

@@ -1,18 +1,22 @@
 """Fakes and scenario builders shared by the chat graph tests (core/graph), plus the service fakes
-(MySQL session, embedder, Milvus) and log helper the request logging tests share.
+(MySQL session, embedder, Milvus) and log helper the request logging tests share, and the Fetch Run
+fakes (JobSpy scrape, Fetch Run record store, upsert) shared by the Fetch Run and Job fetch logging tests.
 
 No Milvus, no OpenAI: the graph gets a fake classifier, LLM and market at compile time and a fake
 retriever through `ChatContext`, and `_run` drives one turn through `build_chat_graph`.
 A fake used by only one test module lives in that module.
 """
 import asyncio
+import threading
 
+import pandas as pd
 from langchain_core.messages import AIMessage, HumanMessage
 
 from core.embedding import Embedding
 from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.retrieval_config import load_retrieval_config
+from db.crud import UpsertCounts
 
 CFG = load_retrieval_config()
 
@@ -167,3 +171,68 @@ RESUME = ActiveResume(id="r1", content=RESUME_MD)
 
 def _job_searches(*queries):
     return MessageDecision(tasks=[TaskDecision(intent="job_search", search_query=q) for q in queries])
+
+
+def scrape_frame(board, rows=1, error=None, warnings=()):
+    df = pd.DataFrame([{"site": board, "job_url": f"https://{board}.test/{i}", "title": "Backend Engineer",
+                        "description": "Build services."} for i in range(rows)])
+    df.attrs = {"errors": {board: error} if error else {}, "warnings": {board: list(warnings)} if warnings else {}}
+    return df
+
+
+class FakeScrape:
+    """JobSpy-shaped: `results[(search_term, board)]` is the DataFrame (or exception) for that pair; one row
+    and no error otherwise. Records each call's keyword arguments and appends to the shared `events`."""
+
+    def __init__(self, results=None, events=None, before=None):
+        self.results, self.calls = results or {}, []
+        self.events = events if events is not None else []
+        self.before = before
+        self._lock = threading.Lock()
+
+    def __call__(self, **kwargs):
+        (board,) = kwargs["site_name"]
+        with self._lock:
+            self.calls.append(kwargs)
+            self.events.append(("scrape", kwargs["search_term"], board))
+        if self.before:
+            self.before(kwargs)
+        result = self.results.get((kwargs["search_term"], board), scrape_frame(board))
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+class InMemoryFetchRunStore:
+    def __init__(self):
+        self.runs, self.pairs = {}, []
+
+    async def start(self, started_at, trigger):
+        run_id = len(self.runs) + 1
+        self.runs[run_id] = {"started_at": started_at, "trigger": trigger, "finished_at": None}
+        return run_id
+
+    async def record_pair(self, run_id, outcome):
+        self.pairs.append((run_id, outcome))
+
+    async def finish(self, run_id, finished_at):
+        self.runs[run_id]["finished_at"] = finished_at
+
+    async def last_successes(self):
+        last = {}
+        for run_id, o in self.pairs:
+            if o.succeeded:
+                key, started = (o.search_term, o.location, o.board), self.runs[run_id]["started_at"]
+                last[key] = max(last.get(key, started), started)
+        return last
+
+
+class FakeUpsert:
+    """Every Job Posting it is given is new."""
+
+    def __init__(self):
+        self.saved = []
+
+    async def __call__(self, db, job_dicts):
+        self.saved.extend(job_dicts)
+        return UpsertCounts(saved=len(job_dicts), new=len(job_dicts), changed=0)

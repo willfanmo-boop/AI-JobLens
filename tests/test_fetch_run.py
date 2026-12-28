@@ -15,13 +15,19 @@ import re
 import threading
 from datetime import datetime, timedelta
 
-import pandas as pd
-
 from core.fetch_run import FetchRunner, PairOutcome
 from core.rag.job_indexer import EXPIRY_DAYS, IndexReport
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
-from db.crud import UpsertCounts
-from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, log_lines
+from tests.graph.fakes import (
+    FakeDb,
+    FakeEmbedder,
+    FakeMilvus,
+    FakeScrape,
+    FakeUpsert,
+    InMemoryFetchRunStore,
+    log_lines,
+    scrape_frame,
+)
 
 NOW = datetime(2026, 12, 27, 9, 0)
 LOOK_BACK_HOURS = 720  # the Expired Job Posting window, 30 days (#29)
@@ -30,71 +36,6 @@ CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("software engineer", "Canada", ("linkedin", "indeed")),
                       WatchedSearch("data engineer", "Canada", ("linkedin", "indeed"))),
     daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(15.0, 30.0))
-
-
-def _frame(board, rows=1, error=None, warnings=()):
-    df = pd.DataFrame([{"site": board, "job_url": f"https://{board}.test/{i}", "title": "Backend Engineer",
-                        "description": "Build services."} for i in range(rows)])
-    df.attrs = {"errors": {board: error} if error else {}, "warnings": {board: list(warnings)} if warnings else {}}
-    return df
-
-
-class FakeScrape:
-    """JobSpy-shaped: `results[(search_term, board)]` is the DataFrame (or exception) for that pair; one row
-    and no error otherwise. Records each call's keyword arguments and appends to the shared `events`."""
-
-    def __init__(self, results=None, events=None, before=None):
-        self.results, self.calls = results or {}, []
-        self.events = events if events is not None else []
-        self.before = before
-        self._lock = threading.Lock()
-
-    def __call__(self, **kwargs):
-        (board,) = kwargs["site_name"]
-        with self._lock:
-            self.calls.append(kwargs)
-            self.events.append(("scrape", kwargs["search_term"], board))
-        if self.before:
-            self.before(kwargs)
-        result = self.results.get((kwargs["search_term"], board), _frame(board))
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-
-class InMemoryFetchRunStore:
-    def __init__(self):
-        self.runs, self.pairs = {}, []
-
-    async def start(self, started_at, trigger):
-        run_id = len(self.runs) + 1
-        self.runs[run_id] = {"started_at": started_at, "trigger": trigger, "finished_at": None}
-        return run_id
-
-    async def record_pair(self, run_id, outcome):
-        self.pairs.append((run_id, outcome))
-
-    async def finish(self, run_id, finished_at):
-        self.runs[run_id]["finished_at"] = finished_at
-
-    async def last_successes(self):
-        last = {}
-        for run_id, o in self.pairs:
-            if o.succeeded:
-                key, started = (o.search_term, o.location, o.board), self.runs[run_id]["started_at"]
-                last[key] = max(last.get(key, started), started)
-        return last
-
-
-class FakeUpsert:
-    """Every Job Posting it is given is new."""
-
-    def __init__(self):
-        self.saved = []
-
-    async def __call__(self, db, job_dicts):
-        self.saved.extend(job_dicts)
-        return UpsertCounts(saved=len(job_dicts), new=len(job_dicts), changed=0)
 
 
 class FakeIndex:
@@ -150,7 +91,7 @@ def test_results_wanted_is_the_daily_quota_times_the_look_back_days_when_under_t
 
 
 def test_each_pair_records_requested_returned_new_changed_error_and_succeeded():
-    runner, store, _, _ = _runner(FakeScrape({("software engineer", "linkedin"): _frame("linkedin", rows=4)}))
+    runner, store, _, _ = _runner(FakeScrape({("software engineer", "linkedin"): scrape_frame("linkedin", rows=4)}))
 
     result = asyncio.run(runner.run_if_due(NOW, trigger="manual"))
 
@@ -167,9 +108,9 @@ def test_each_pair_records_requested_returned_new_changed_error_and_succeeded():
 
 def test_a_board_error_zero_rows_and_partial_rows_are_not_succeeded_and_partial_rows_are_saved():
     runner, store, upsert, _ = _runner(FakeScrape({
-        ("software engineer", "linkedin"): _frame("linkedin", rows=0, error="429 Too Many Requests"),
-        ("software engineer", "indeed"): _frame("indeed", rows=0),
-        ("data engineer", "linkedin"): _frame("linkedin", rows=2, error="429 Too Many Requests"),
+        ("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="429 Too Many Requests"),
+        ("software engineer", "indeed"): scrape_frame("indeed", rows=0),
+        ("data engineer", "linkedin"): scrape_frame("linkedin", rows=2, error="429 Too Many Requests"),
     }))
 
     asyncio.run(runner.run_if_due(NOW))
@@ -197,7 +138,7 @@ def test_a_scrape_that_raises_fails_only_its_pair_while_the_other_board_succeeds
 
 
 def test_failed_pairs_are_not_retried_within_the_fetch_run():
-    scrape = FakeScrape({("software engineer", "linkedin"): _frame("linkedin", rows=0, error="blocked")})
+    scrape = FakeScrape({("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="blocked")})
     runner, _, _, _ = _runner(scrape)
 
     asyncio.run(runner.run_if_due(NOW))
@@ -267,8 +208,8 @@ def test_a_call_while_a_fetch_run_is_in_progress_is_refused_at_once():
 
 def test_a_failed_pair_logs_a_warning_and_the_fetch_run_one_summary_line_under_one_id(log_output):
     runner, _, _, _ = _runner(FakeScrape({
-        ("software engineer", "linkedin"): _frame("linkedin", rows=0, error="429 Too Many Requests"),
-        ("data engineer", "linkedin"): _frame("linkedin", rows=1, warnings=["unreadable job page"] * 2),
+        ("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="429 Too Many Requests"),
+        ("data engineer", "linkedin"): scrape_frame("linkedin", rows=1, warnings=["unreadable job page"] * 2),
     }))
 
     asyncio.run(runner.run_if_due(NOW))
@@ -322,14 +263,14 @@ def test_the_look_back_is_at_least_48h():
 def test_the_look_back_is_at_most_30_days():
     scrape = _run_at(NOW - timedelta(days=40), NOW)
 
-    assert _sent(scrape, since=2) == {("linkedin", 720, 100), ("indeed", 720, 300)}
+    assert _sent(scrape, since=2) == {("linkedin", LOOK_BACK_HOURS, 100), ("indeed", LOOK_BACK_HOURS, 300)}
 
 
 def test_a_pair_that_never_succeeded_looks_back_30_days():
-    blocked = {("software engineer", "linkedin"): _frame("linkedin", rows=0, error="429 Too Many Requests")}
+    blocked = {("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="429 Too Many Requests")}
     scrape = _run_at(NOW - timedelta(days=2), NOW, results_per_run={0: blocked})
 
-    assert _sent(scrape, since=2) == {("linkedin", 720, 100), ("indeed", 72, 75)}
+    assert _sent(scrape, since=2) == {("linkedin", LOOK_BACK_HOURS, 100), ("indeed", 72, 75)}
 
 
 def test_results_wanted_grows_with_the_look_back_until_the_board_cap():
@@ -347,7 +288,7 @@ def test_results_wanted_grows_with_the_look_back_until_the_board_cap():
 
 
 def test_a_pair_that_failed_last_fetch_run_looks_back_to_its_earlier_success_while_its_sibling_does_not():
-    blocked = {("software engineer", "linkedin"): _frame("linkedin", rows=0, error="429 Too Many Requests")}
+    blocked = {("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="429 Too Many Requests")}
     scrape = _run_at(NOW - timedelta(days=5), NOW - timedelta(days=1), NOW, results_per_run={1: blocked})
 
     # LinkedIn last succeeded 5 days ago (+24 h = 144 h); Indeed in the last Fetch Run (48 h: the floor)
@@ -358,11 +299,11 @@ def test_each_watched_search_looks_back_to_its_own_last_success():
     config = WatchedSearchConfig((WatchedSearch("software engineer", "Canada", ("indeed",)),
                                   WatchedSearch("data engineer", "Canada", ("indeed",))),
                                  daily_quota=25, board_caps={"indeed": 300}, pause_seconds=(0, 0))
-    blocked = {("data engineer", "indeed"): _frame("indeed", rows=0, error="blocked")}
+    blocked = {("data engineer", "indeed"): scrape_frame("indeed", rows=0, error="blocked")}
     scrape = _run_at(NOW - timedelta(days=3), NOW, results_per_run={0: blocked}, config=config)
 
     assert {(c["search_term"], c["hours_old"]) for c in scrape.calls[2:]} == {
-        ("software engineer", 96), ("data engineer", 720)}
+        ("software engineer", 96), ("data engineer", LOOK_BACK_HOURS)}
 
 
 def test_a_pair_is_recorded_as_soon_as_it_finishes_so_an_interrupted_fetch_run_keeps_its_success():
@@ -396,4 +337,4 @@ def test_a_pair_is_recorded_as_soon_as_it_finishes_so_an_interrupted_fetch_run_k
     # the next Fetch Run looks back to that success for LinkedIn only
     since = len(scrape.calls)
     asyncio.run(runner.run_if_due(NOW))
-    assert _sent(scrape, since=since) == {("linkedin", 96, 100), ("indeed", 720, 300)}
+    assert _sent(scrape, since=since) == {("linkedin", 96, 100), ("indeed", LOOK_BACK_HOURS, 300)}
