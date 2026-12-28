@@ -32,15 +32,7 @@ class SessionRecord(BaseModel):
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 
-class JobFetchRequest(BaseModel):
-    search_term: str = "software engineer"
-    location: str = "Canada"
-    site_names: list[str] = ["linkedin", "indeed"]
-    results_wanted: int = 50
-
-
-class JobFetchResponse(BaseModel):
-    inserted: int
+class FetchRunStarted(BaseModel):
     message: str
 
 

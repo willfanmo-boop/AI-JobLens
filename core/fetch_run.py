@@ -30,8 +30,13 @@ A Fetch Run:
   one INFO line per pair, a WARNING per failed pair with the board's error, and one summary line that
   also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
 
-Only one Fetch Run is in flight per process: a call while one runs is refused at once with status
-`in_progress`, never queued. One uvicorn worker is assumed, as everywhere else.
+`FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background, due or not, and
+returns at once; one that raises is logged with its traceback under the caller's id.
+
+Only one Fetch Run is in flight per process: a call while one runs is refused at once (`run_if_due`
+returns status `in_progress`, `start` returns False), never queued. A Fetch Run is claimed before either
+call yields, so a second call straight after is refused too. One uvicorn worker is assumed, as
+everywhere else.
 
 Every collaborator is injected (scrape, record store, upsert and its session factory, indexer,
 embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
@@ -130,14 +135,41 @@ class FetchRunner:
         self._config, self._store, self._embedder, self._milvus = config, store, embedder, milvus
         self._scrape, self._upsert, self._session_factory = scrape, upsert, session_factory
         self._index, self._pause = index, pause
-        self._lock = asyncio.Lock()
+        self._in_progress = False
+        self._background: asyncio.Task | None = None  # held so the running task is not garbage-collected
+
+    @property
+    def in_progress(self) -> bool:
+        return self._in_progress
 
     async def run_if_due(self, now: datetime, trigger: Trigger = "scheduled") -> FetchRunResult:
         """Run a Fetch Run if one is due at `now` (for now: always), unless one is in progress."""
-        if self._lock.locked():
-            logger.info("Fetch Run refused: one is in progress")
+        if not self._claim():
             return FetchRunResult("in_progress")
-        async with self._lock:
+        return await self._run_claimed(now, trigger)
+
+    def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
+        """Start a Fetch Run in the background, due or not; False when one is in progress."""
+        if not self._claim():
+            return False
+        self._background = asyncio.create_task(self._run_in_background(now, trigger))
+        return True
+
+    def _claim(self) -> bool:
+        if self._in_progress:
+            logger.info("Fetch Run refused: one is in progress")
+            return False
+        self._in_progress = True
+        return True
+
+    async def _run_in_background(self, now: datetime, trigger: Trigger) -> None:
+        try:
+            await self._run_claimed(now, trigger)
+        except Exception:
+            logger.exception("Fetch Run failed")
+
+    async def _run_claimed(self, now: datetime, trigger: Trigger) -> FetchRunResult:
+        try:
             # a scheduled Fetch Run has no request: give its log lines an id of their own
             current = request_id_var.get()
             token = request_id_var.set(current if current != "-" else uuid.uuid4().hex[:6])
@@ -145,6 +177,8 @@ class FetchRunner:
                 return FetchRunResult("ran", await self._run(now, trigger))
             finally:
                 request_id_var.reset(token)
+        finally:
+            self._in_progress = False
 
     async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...]:
         started = time.perf_counter()

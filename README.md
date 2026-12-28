@@ -53,9 +53,9 @@ uv run uvicorn main:app --reload  # keep one worker: BGE-M3 loads once per proce
 On startup the app creates the MySQL tables and Milvus collections and loads BGE-M3 (the first run downloads about 2 GB). Then fill the Job Posting index and ask something:
 
 ```bash
-# scrape and index Job Postings (only new or changed ones are embedded)
-curl -X POST localhost:8000/jobs/fetch -H 'Content-Type: application/json' \
-  -d '{"search_term": "data engineer", "location": "Canada", "results_wanted": 50}'
+# run a Fetch Run over the Watched Searches in the background (202; 409 if one is already running);
+# only new or changed Job Postings are embedded
+curl -X POST localhost:8000/jobs/fetch
 
 # chat as a guest
 curl -X POST localhost:8000/chat -H 'Content-Type: application/json' \
@@ -98,7 +98,7 @@ Most endpoints need an Identity: `Authorization: Bearer <token>` (registered use
 | `/chat/sessions` | DELETE | Delete all sessions for the current Identity |
 | `/chat/{session_id}/history` | GET | Session history |
 | `/chat/{session_id}` | DELETE | Delete one session |
-| `/jobs/fetch` | POST | Scrape with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings; body `{search_term, location, site_names, results_wanted}` |
+| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape every Watched Search in `config/watched_searches.yaml` on its job boards with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; 202, or 409 "Fetch Run in progress" while one runs (not queued) |
 | `/jobs` | GET | List Job Postings (paginated, filterable) |
 | `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |
 | `/resume/status` | GET | Latest upload status and the Active Resume chat is using |
@@ -123,7 +123,7 @@ uv run python -m eval.run_job_search    # needs Milvus; other eval.run_* scripts
 flowchart LR
     UI["frontend/ (static HTML/JS)"] --> API["FastAPI · api/routes"]
     API -->|/chat| G["Chat graph · core/graph"]
-    API -->|/jobs/fetch| JF["JobSpy scraper · core/job_fetcher"]
+    API -->|/jobs/fetch| JF["Fetch Run · core/fetch_run"]
     API -->|/resume/upload| RI["MinerU parse + chunk · core/ingest"]
 
     JF --> MySQL[(MySQL)]

@@ -13,11 +13,13 @@ from api.routes.chat import router as chat_router
 from api.routes.jobs import router as jobs_router
 from api.routes.resume import router as resume_router
 from core.embedding import load_embedder_from_env
+from core.fetch_run import FetchRunner
 from core.graph import build_default_chat_graph
 from core.logging_config import configure_logging
 from core.storage import get_storage
 from core.vectorstore.milvus import ensure_collections, get_client
 from core.watched_search_config import load_watched_search_config
+from db.crud import MySqlFetchRunStore
 from db.models import Base
 from db.session import engine
 
@@ -47,6 +49,9 @@ async def lifespan(app: FastAPI):
     app.state.embedder = await asyncio.to_thread(load_embedder_from_env)
     app.state.storage = get_storage()  # MinIO; the bucket is created on first use
     app.state.chat_graph = build_default_chat_graph()  # compiled once, shared by all requests
+    # one per process: it holds the single in-flight Fetch Run (POST /jobs/fetch)
+    app.state.fetch_runner = FetchRunner(app.state.watched_search_config, MySqlFetchRunStore(),
+                                         app.state.embedder, milvus)
 
     yield
     logger.info("Shutting down.")

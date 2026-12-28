@@ -1,10 +1,10 @@
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.schemas import JobFetchRequest, JobFetchResponse, JobListResponse, JobRecord
-from core.job_fetcher import fetch_and_store_jobs
+from api.schemas import FetchRunStarted, JobListResponse, JobRecord
 from db.crud import count_jobs, list_jobs
 from db.session import get_db
 
@@ -12,30 +12,13 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-@router.post("/fetch", response_model=JobFetchResponse)
-async def fetch_jobs(request: JobFetchRequest, http_request: Request):
-    """Trigger JobSpy scrape → save to MySQL → incrementally index into Milvus."""
-    state = http_request.app.state
-    try:
-        inserted, report = await fetch_and_store_jobs(
-            embedder=state.embedder,
-            milvus=state.milvus,
-            search_term=request.search_term,
-            location=request.location,
-            site_names=request.site_names,
-            results_wanted=request.results_wanted,
-            reindex=True,
-        )
-        return JobFetchResponse(
-            inserted=inserted,
-            message=(
-                f"Fetched {inserted} new jobs; indexed {report.indexed if report else 0}, "
-                f"failed {report.failed if report else 0}."
-            ),
-        )
-    except Exception as e:
-        logger.exception("Job fetch failed")
-        raise HTTPException(status_code=500, detail=str(e)) from e
+@router.post("/fetch", status_code=202, response_model=FetchRunStarted)
+async def fetch_jobs(http_request: Request):
+    """Start a manual Fetch Run over the Watched Searches (`config/watched_searches.yaml`) in the background.
+    Takes no body. 409 while a Fetch Run is in progress: the trigger is refused, not queued (#34)."""
+    if not http_request.app.state.fetch_runner.start(datetime.now(), trigger="manual"):
+        raise HTTPException(status_code=409, detail="Fetch Run in progress")
+    return FetchRunStarted(message="Fetch Run started")
 
 
 @router.get("", response_model=JobListResponse)
