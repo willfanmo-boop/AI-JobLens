@@ -700,14 +700,30 @@ class Component extends DCLogic {
     }
   }
 
-  // 【接口 4/4】GET /jobs/boards ── 每个 job board 最近一次成功的 Fetch Run 开始时间、是否超过 48 小时（stale），
-  // 以及是否有 Fetch Run 正在运行。失败时静默忽略：状态行不显示，不影响职位列表。
   async loadBoards() {
+    clearTimeout(this._boardsTimer);
     try {
+      // ═══════════════════════════════════════════════════════════════════════
+      // 【接口 4/4】GET /jobs/boards  ── 每个 job board 最近一次成功的时间
+      // ───────────────────────────────────────────────────────────────────────
+      // 请求：无参数，带上 Identity（window.Auth.headers()）
+      // 响应：{ boards: [ { board, last_success, stale }, ... ], in_progress }
+      //   last_success  该 board 最近一次成功的 Fetch Run 的开始时间（ISO，服务器本地时间）；从未成功为 null
+      //   stale         last_success 超过 48 小时或从未成功 → 显示警告
+      //   in_progress   是否有 Fetch Run 正在运行
+      //
+      // 前端用途：职位列表上方每个 board 一行 "last updated"；Fetch Run 运行期间每 15 秒重新读取，
+      //           结束后刷新职位列表，新的 Job Postings 随即出现。
+      //
+      // 失败处理：静默忽略，状态行不显示，不影响职位列表。
+      // ═══════════════════════════════════════════════════════════════════════
       const res = await fetch(this.API + '/jobs/boards', { headers: window.Auth.headers() });
       if (!res.ok) return;
       const data = await res.json();
+      const wasInProgress = this.state.fetchInProgress;
       this.setState({ boards: data.boards || [], fetchInProgress: !!data.in_progress });
+      if (data.in_progress) this._boardsTimer = setTimeout(() => this.loadBoards(), 15000);
+      else if (wasInProgress) this.loadJobs(true);
     } catch (e) { /* the status line stays hidden */ }
   }
 
@@ -736,7 +752,7 @@ class Component extends DCLogic {
       const res = await fetch(this.API + '/jobs/fetch', { method: 'POST', headers: window.Auth.headers() });
       if (res.status === 202) {
         this.showToast('Fetch Run started — new jobs appear when it finishes');
-        this.setState({ fetchInProgress: true });
+        this.loadBoards();
       } else if (res.status === 409) {
         this.showToast('A Fetch Run is already in progress');
       } else if (res.status === 403) {
@@ -829,7 +845,7 @@ class Component extends DCLogic {
           + (b.last_success ? 'last updated ' + this.sinceLabel(b.last_success) : 'never updated'),
         title: b.last_success
           ? 'Last successful Fetch Run started ' + new Date(b.last_success).toLocaleString()
-            + (b.stale ? ' — more than 48 hours ago' : '')
+            + (b.stale ? ' — overdue: check the log for this job board\'s errors' : '')
           : 'No Fetch Run has succeeded on this job board yet',
         style: b.stale
           ? 'padding:3px 9px;border-radius:7px;background:#fdf1e3;color:#a4550a;font-weight:500;'

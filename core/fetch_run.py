@@ -190,11 +190,11 @@ class FetchRunner:
     async def board_statuses(self, now: datetime) -> list[BoardStatus]:
         """For each job board the Watched Searches name, its last success and whether it is stale at `now`."""
         boards = dict.fromkeys(b for search in self._config.watched_searches for b in search.boards)
-        last: dict[str, datetime] = {}
+        last_success_by_board: dict[str, datetime] = {}
         for (_, _, board), started_at in (await self._store.last_successes()).items():
-            last[board] = max(last.get(board, started_at), started_at)
-        return [BoardStatus(board, last.get(board),
-                            stale=board not in last or now - last[board] > STALE_AFTER) for board in boards]
+            last_success_by_board[board] = max(last_success_by_board.get(board, started_at), started_at)
+        return [BoardStatus(board, last := last_success_by_board.get(board),
+                            stale=last is None or now - last > STALE_AFTER) for board in boards]
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
         """Start a Fetch Run in the background, due or not; False when one is in progress."""
