@@ -1,12 +1,14 @@
-"""Pins the manual Job fetch (#34) and its logging (#26): `POST /jobs/fetch` takes no body, starts a manual
-Fetch Run over the Watched Searches in the background and returns 202, or 409 "Fetch Run in progress" while
-one is running, without queuing a second. The Fetch Run can be followed in the log under the request id of
-the POST that started it: its start with trigger "manual", each pair, the save counts, per indexing batch
-how many went through Rule-based and LLM Fallback Extraction and were embedded and upserted, the Expired
-Job Postings removed, and the summary line. A Job Posting whose Job Section extraction raises is logged
+"""Pins the manual Job fetch (#34) and its logging (#26): `POST /jobs/fetch` takes no body, starts a manual Fetch
+Run over the Watched Searches in the background and returns 202, or 409 "Fetch Run in progress" while one is
+running, without queuing a second. Only an admin may start one (#33): an anonymous Identity or a signed-in user
+whose role is not "admin" gets 403 and no Fetch Run starts. The Fetch Run can be followed in the log under the
+request id of the POST that started it: its start with trigger "manual", each pair, the save counts, per
+indexing batch how many went through Rule-based and LLM Fallback Extraction and were embedded and upserted, the
+Expired Job Postings removed, and the summary line. A Job Posting whose Job Section extraction raises is logged
 with its traceback while the Fetch Run carries on (#27), and a Fetch Run that fails is logged with its.
 
-Drives the real app through TestClient without its lifespan: the app's Fetch Runner gets a fake JobSpy
+Drives the real app through TestClient without its lifespan, signed in by a real bearer token as an admin
+unless a test says otherwise, with the MySQL user lookup faked. The app's Fetch Runner gets a fake JobSpy
 scrape, the in-memory Fetch Run record store and fake upsert of the Fetch Run tests, and the shared DB,
 embedder and Milvus fakes; the MySQL calls of indexing and the LLM are faked; Rule-based Extraction runs
 for real.
@@ -21,11 +23,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+import api.deps as deps
+import core.auth as auth
 import core.ingest.job_sections as job_sections
 import core.rag.job_indexer as job_indexer
+from core.auth import create_access_token
 from core.fetch_run import FetchRunner
 from core.ingest.job_sections import Extraction
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
+from db.session import get_db
 from main import app
 from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, FakeScrape, FakeUpsert, InMemoryFetchRunStore, log_lines
 
@@ -35,6 +41,9 @@ RULE_DESCRIPTION = """## Responsibilities
 - Five or more years of experience writing production Python and Go in distributed systems.
 """
 PLAIN_DESCRIPTION = "We are hiring a backend engineer to build payment services in Python."
+
+ADMIN_ID, USER_ID = 1, 2
+USERS = {ADMIN_ID: SimpleNamespace(id=ADMIN_ID, role="admin"), USER_ID: SimpleNamespace(id=USER_ID, role="user")}
 
 CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("backend engineer", "Toronto", ("linkedin",)),),
@@ -97,7 +106,17 @@ def jobs_app(monkeypatch):
                              pause=pause)
         monkeypatch.setattr(app.state, "fetch_runner", runner, raising=False)
         monkeypatch.setattr(app.router, "lifespan_context", _no_lifespan)
-        client = TestClient(app)
+        monkeypatch.setattr(auth, "SECRET_KEY", "test-secret-of-at-least-32-bytes!")
+
+        async def get_user_by_id(db, user_id):
+            return USERS.get(user_id)
+
+        async def fake_get_db():
+            yield FakeDb()
+
+        monkeypatch.setattr(deps, "get_user_by_id", get_user_by_id)
+        monkeypatch.setitem(app.dependency_overrides, get_db, fake_get_db)
+        client = TestClient(app, headers=_bearer(ADMIN_ID))
         client.__enter__()  # one event loop for the whole test, so the background Fetch Run outlives the POST
         return client, runner, store
 
@@ -112,6 +131,10 @@ def jobs_app(monkeypatch):
     for client, runner in clients:
         _wait_until_idle(runner)
         client.__exit__(None, None, None)
+
+
+def _bearer(user_id):
+    return {"Authorization": f"Bearer {create_access_token(user_id)}"}
 
 
 def _fetch(client, runner):
@@ -152,6 +175,22 @@ def test_a_manual_job_fetch_while_a_fetch_run_is_in_progress_returns_409_and_is_
     assert second.status_code == 409
     assert second.json() == {"detail": "Fetch Run in progress"}
     assert len(store.runs) == 1
+
+
+@pytest.mark.parametrize("headers", [
+    {"Authorization": "", "X-Anon-Id": "0b7c3a52-5a8e-4c56-9d1e-3f2a6b1c9e40"},
+    "user",
+], ids=["anonymous", "non-admin user"])
+def test_a_manual_job_fetch_by_anyone_but_an_admin_returns_403_and_starts_no_fetch_run(jobs_app, headers):
+    client, runner, store = jobs_app()
+    headers = _bearer(USER_ID) if headers == "user" else headers
+
+    response = client.post("/jobs/fetch", headers=headers)
+    _wait_until_idle(runner)
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Only an admin can start a Fetch Run"}
+    assert store.runs == {}
 
 
 def test_the_job_fetch_takes_no_search_term(jobs_app):

@@ -54,11 +54,22 @@ On startup the app creates the MySQL tables and Milvus collections and loads BGE
 
 **Automatic Fetch Runs.** While the app runs, it keeps the Job Postings current by itself: right after startup and then once an hour it checks whether a Fetch Run is due, which is 24 hours after the last Fetch Run *started*, even a failed one. So the first start (or the first after a holiday) fills or catches up the Job Posting index straight away, while restarting many times a day (e.g. with `--reload`) does not hit the job boards again. A scheduled Fetch Run is recorded with trigger `scheduled`; one that comes while a manual Fetch Run is running is skipped, so the two never overlap. Only new or changed Job Postings are embedded.
 
+**Admins.** Only an admin can start a Fetch Run by hand, so visitors cannot spend the job boards' request budget. Register an account (in the UI or with `/auth/register`), then make it an admin by email:
+
+```bash
+uv run python -m scripts.grant_admin you@example.com   # exits non-zero if no user has that email
+```
+
+The jobs page shows **Run Fetch Run now** only to an admin.
+
 To run one now regardless, and then ask something:
 
 ```bash
-# run a manual Fetch Run over the Watched Searches in the background (202; 409 if one is already running)
-curl -X POST localhost:8000/jobs/fetch
+# log in as an admin, then run a manual Fetch Run over the Watched Searches in the background
+# (202; 409 if one is already running; 403 for a guest or a non-admin user)
+TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
+  -d '{"email": "you@example.com", "password": "..."}' | jq -r .access_token)
+curl -X POST localhost:8000/jobs/fetch -H "Authorization: Bearer $TOKEN"
 
 # chat as a guest
 curl -X POST localhost:8000/chat -H 'Content-Type: application/json' \
@@ -87,13 +98,13 @@ docker compose --profile app up -d --build
 
 ### API
 
-Most endpoints need an Identity: `Authorization: Bearer <token>` (registered user) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is public.
+Most endpoints need an Identity: `Authorization: Bearer <token>` (registered user) or `X-Anon-Id: <uuid>` (guest). `GET /jobs` is public; `POST /jobs/fetch` needs an admin (see **Admins** above).
 
 | Endpoint | Method | Description |
 |---|---|---|
 | `/auth/register` | POST | Register a new account |
 | `/auth/login` | POST | Log in and receive a JWT |
-| `/auth/me` | GET | Current user's profile |
+| `/auth/me` | GET | Current user's profile, including `role` (`user` or `admin`) |
 | `/auth/logout` | POST | Log out |
 | `/auth/check-email` | POST | Whether an email is already registered |
 | `/chat` | POST | Send a message; body `{"message", "session_id"?}` |
@@ -101,7 +112,7 @@ Most endpoints need an Identity: `Authorization: Bearer <token>` (registered use
 | `/chat/sessions` | DELETE | Delete all sessions for the current Identity |
 | `/chat/{session_id}/history` | GET | Session history |
 | `/chat/{session_id}` | DELETE | Delete one session |
-| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape every Watched Search in `config/watched_searches.yaml` on its job boards with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; 202, or 409 "Fetch Run in progress" while one runs (not queued) |
+| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape every Watched Search in `config/watched_searches.yaml` on its job boards with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
 | `/jobs` | GET | List Job Postings (paginated, filterable) |
 | `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |
 | `/resume/status` | GET | Latest upload status and the Active Resume chat is using |
@@ -153,7 +164,7 @@ db/           SQLAlchemy models, async session, CRUD
 config/       retrieval.yaml, watched_searches.yaml
 eval/         Evaluation Sets, run_* scripts, RESULTS.md
 tests/        pytest suite; tests/graph/ holds chat graph tests grouped by behaviour
-scripts/      Milvus smoke test, manual indexing, graph diagram, one-off migrations
+scripts/      Milvus smoke test, manual indexing, graph diagram, one-off migrations, grant-admin
 frontend/     chat / jobs / resume pages
 docs/         ADRs (docs/adr/) and agent guides (docs/agents/)
 main.py       app entrypoint: creates tables and collections, loads BGE-M3, compiles the graph

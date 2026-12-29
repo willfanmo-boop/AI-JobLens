@@ -40,6 +40,7 @@
  *        "email"     : "a@b.com",
  *        "name"      : "张三",          // 可为 null
  *        "avatar_url": null,           // 可选
+ *        "role"      : "user",         // "user" | "admin";只有 admin 能看到 / 使用 "Run Fetch Run now" (#33)
  *        "created_at": "2026-08-28T10:00:00Z"   // ISO8601
  *     }
  *   }
@@ -248,6 +249,9 @@
       this.set({ error: provider.charAt(0).toUpperCase() + provider.slice(1) + ' login is not available yet — email sign-in is supported for now.' });
     }
 
+    /** The signed-in user is an admin (role from login / register / GET /auth/me) (#33) */
+    isAdmin() { return !!(this.s.user && this.s.user.role === 'admin'); }
+
     displayName() {
       const u = this.s.user;
       if (!u) return 'Guest';
@@ -263,6 +267,7 @@
         authUser: u,
         authLoggedIn: !!u,
         authLoggedOut: !u,
+        authIsAdmin: this.isAdmin(),
         authInitial: u ? (this.displayName()[0] || 'U').toUpperCase() : '?',
         authDisplayName: u ? this.displayName() : 'Not signed in',
         authSubLabel: u ? (u.email || '') : 'Log in to sync your data',

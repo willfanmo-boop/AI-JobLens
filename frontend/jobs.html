@@ -19,7 +19,8 @@
                 min_amount, max_amount, currency }
     • POST {apiBase}/jobs/fetch
         no body: starts a Fetch Run over the Watched Searches in the background
-        returns: 202 { message } when started, 409 { detail: "Fetch Run in progress" } when one is running
+        returns: 202 { message } when started, 409 { detail: "Fetch Run in progress" } when one is running,
+        403 for anyone but an admin (the button is shown only when the signed-in user's role is "admin")
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -266,13 +267,16 @@
                 <span style="font-size:15px;font-weight:600;letter-spacing:-.01em;">Jobs</span>
                 <span style="font-size:12.5px;color:#a0a0a8;">{{ jobCountLabel }}</span>
               </div>
-              <button onClick="{{ onFetchJobs }}" style="{{ fetchBtnStyle }}"
-                style-hover="background:var(--act,#eef0fc)">
-                <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6">
-                  <path d="M12 7a5 5 0 1 1-1.46-3.54M12 2v3h-3" stroke-linecap="round" stroke-linejoin="round" />
-                </svg>
-                {{ fetchBtnLabel }}
-              </button>
+              <!-- Only an admin can start a Fetch Run (#33): the button is hidden from everyone else -->
+              <sc-if value="{{ authIsAdmin }}" hint-placeholder-val="{{ false }}">
+                <button onClick="{{ onFetchJobs }}" style="{{ fetchBtnStyle }}"
+                  style-hover="background:var(--act,#eef0fc)">
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6">
+                    <path d="M12 7a5 5 0 1 1-1.46-3.54M12 2v3h-3" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  {{ fetchBtnLabel }}
+                </button>
+              </sc-if>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
               <div
@@ -688,7 +692,8 @@ class Component extends DCLogic {
       // 【接口 3/3】POST /jobs/fetch  ── 立即开始一次 Fetch Run（遍历全部 Watched Searches）
       // ───────────────────────────────────────────────────────────────────────
       // 无请求体：抓什么由 config/watched_searches.yaml 决定，Fetch Run 在后台运行。
-      // 响应：202 { message }  已开始；409 { detail: "Fetch Run in progress" }  已有一次在运行（不排队）
+      // 响应：202 { message }  已开始；409 { detail: "Fetch Run in progress" }  已有一次在运行（不排队）；
+      //       403 非 admin（按钮只对 admin 显示，见 authIsAdmin）
       // 新的 Job Postings 要等 Fetch Run 跑完才会出现，所以这里不刷新列表。
       // ═══════════════════════════════════════════════════════════════════════
       const res = await fetch(this.API + '/jobs/fetch', { method: 'POST', headers: window.Auth.headers() });
@@ -696,6 +701,8 @@ class Component extends DCLogic {
         this.showToast('Fetch Run started — new jobs appear when it finishes');
       } else if (res.status === 409) {
         this.showToast('A Fetch Run is already in progress');
+      } else if (res.status === 403) {
+        this.showToast('Only an admin can start a Fetch Run');
       } else {
         throw new Error('bad status: ' + res.status);
       }

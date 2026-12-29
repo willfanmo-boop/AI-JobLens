@@ -4,6 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.deps import require_admin
 from api.schemas import FetchRunStarted, JobListResponse, JobRecord
 from db.crud import count_jobs, list_jobs
 from db.session import get_db
@@ -12,10 +13,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-@router.post("/fetch", status_code=202, response_model=FetchRunStarted)
+@router.post("/fetch", status_code=202, response_model=FetchRunStarted, dependencies=[Depends(require_admin)])
 async def fetch_jobs(http_request: Request):
     """Start a manual Fetch Run over the Watched Searches (`config/watched_searches.yaml`) in the background.
-    Takes no body. 409 while a Fetch Run is in progress: the trigger is refused, not queued (#34)."""
+    Takes no body. Admin only, 403 otherwise (#33). 409 while a Fetch Run is in progress: the trigger is
+    refused, not queued (#34)."""
     if not http_request.app.state.fetch_runner.start(datetime.now(), trigger="manual"):
         raise HTTPException(status_code=409, detail="Fetch Run in progress")
     return FetchRunStarted(message="Fetch Run started")

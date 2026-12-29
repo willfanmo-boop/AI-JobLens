@@ -38,7 +38,8 @@ A Fetch Run:
   also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
 
 `FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background, due or not, and
-returns at once; one that raises is logged with its traceback under the caller's id.
+returns at once; one that raises is logged with its traceback under the caller's id. Who may call it is
+decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
 
 Only one Fetch Run is in flight per process: a call while one runs is refused at once (`run_if_due`
 returns status `in_progress`, `start` returns False), never queued. A Fetch Run is claimed before either

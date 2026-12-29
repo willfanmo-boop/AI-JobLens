@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -10,11 +12,11 @@ from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import Identity
 from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
 
 if TYPE_CHECKING:
+    from api.deps import Identity  # api.deps imports this module
     from core.fetch_run import PairKey, PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
@@ -376,7 +378,7 @@ class MySqlFetchRunStore:
             await db.commit()
             return run_id
 
-    async def record_pair(self, run_id: int, outcome: "PairOutcome") -> None:
+    async def record_pair(self, run_id: int, outcome: PairOutcome) -> None:
         async with self._session_factory() as db:
             db.add(FetchRunPair(fetch_run_id=run_id, **asdict(outcome)))
             await db.commit()
@@ -386,7 +388,7 @@ class MySqlFetchRunStore:
             await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(finished_at=finished_at))
             await db.commit()
 
-    async def last_successes(self) -> "dict[PairKey, datetime]":
+    async def last_successes(self) -> dict[PairKey, datetime]:
         """For each Watched Search × job board that ever succeeded, the start of the latest Fetch Run it
         succeeded in, including a Fetch Run cut short."""
         stmt = (select(FetchRunPair.search_term, FetchRunPair.location, FetchRunPair.board,

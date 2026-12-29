@@ -65,6 +65,7 @@ class UserOut(BaseModel):
     email: EmailStr
     name: str | None = None
     avatar_url: str | None = None
+    role: str = "user"  # "user" | "admin"; only an admin can start a Fetch Run (#33)
     created_at: datetime
     
     model_config = {"from_attributes": True}
