@@ -1,4 +1,4 @@
-"""Job fetch steps shared by every Fetch Run (`core/fetch_run.py`), scheduled or manual (`POST /jobs/fetch`):
+"""Where a Fetch Run (`core/fetch_run.py`), scheduled or manual (`POST /jobs/fetch`), stores its Job Postings:
 `to_job_dicts` turns JobSpy's DataFrame into upsert rows, `save_job_postings` upserts them into MySQL and
 logs how many are new or changed, and `index_and_expire` indexes the pending Job Postings into Milvus and
 drops the Expired ones from it. Each step logs its counts and duration under the Fetch Run's id.

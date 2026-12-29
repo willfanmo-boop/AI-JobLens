@@ -22,7 +22,7 @@ A Fetch Run:
   error and zero or partial rows), so a blocked board is never mistaken for a quiet day. A scrape that
   raises fails only its own pair. Rows from a failed pair are saved anyway. Nothing is retried within
   the Fetch Run: the next one's look-back covers the gap;
-- saves each pair's Job Postings through the shared upsert (`core/job_fetcher.py`) as soon as that
+- saves each pair's Job Postings through the shared upsert (`core/job_posting_store.py`) as soon as that
   pair's scrape is done, without waiting for its sibling boards, and records its outcome straight away,
   so a Fetch Run cut short keeps the successes of the pairs already done; then, once per Fetch Run,
   indexes the pending Job Postings and removes Expired Job Postings from Milvus;
@@ -55,7 +55,7 @@ from jobspy import scrape_jobs
 from pymilvus import MilvusClient
 
 from core.embedding import Embedder
-from core.job_fetcher import index_and_expire, save_job_postings, to_job_dicts
+from core.job_posting_store import index_and_expire, save_job_postings, to_job_dicts
 from core.logging_config import elapsed_ms, request_id_var, truncate
 from core.rag.job_indexer import EXPIRY_DAYS, index_pending_jobs
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig

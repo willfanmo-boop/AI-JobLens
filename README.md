@@ -145,7 +145,7 @@ core/
   rag/        Job Posting and Resume indexers
   market/     Market Analysis planner and statistics
   vectorstore/ Milvus collections and hybrid search
-  embedding.py, auth.py, storage.py, identity_merge.py, job_fetcher.py, fetch_run.py
+  embedding.py, auth.py, storage.py, identity_merge.py, job_posting_store.py, fetch_run.py
 db/           SQLAlchemy models, async session, CRUD
 config/       retrieval.yaml, watched_searches.yaml
 eval/         Evaluation Sets, run_* scripts, RESULTS.md
