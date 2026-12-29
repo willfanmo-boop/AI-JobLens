@@ -1,4 +1,4 @@
-"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #35).
+"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
 and returns whether it ran and, if so, each Watched Search × job board outcome. A Fetch Run is due 24 h
@@ -7,9 +7,10 @@ the app (e.g. `--reload`) does not hit the job boards again and a failing board 
 a day (#32). `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run
 is in flight.
 
-`run_on_schedule(runner)` is the scheduled way in: the FastAPI lifespan runs it as a background task that
-calls `run_if_due` right away and then once an hour, until it is cancelled on shutdown. It holds no
-logic of its own.
+`run_on_schedule(runner)` is the caller behind scheduled Fetch Runs: the FastAPI lifespan runs it as a
+background task that calls `run_if_due` right away and then on the hour after that, until it is cancelled
+on shutdown. Whether a Fetch Run is due is left to `run_if_due`; the loop only keeps time and logs a call
+that raises, so the next tick still comes.
 
 A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
@@ -77,8 +78,10 @@ PairKey = tuple[str, str, str]  # (search term, location, job board)
 MAX_LOOK_BACK = timedelta(days=EXPIRY_DAYS)
 MIN_LOOK_BACK = timedelta(hours=48)
 LOOK_BACK_BUFFER = timedelta(hours=24)
-# A Fetch Run is due this long after the last one started, even a failed one.
+# A Fetch Run is due this long after the last one started, even a failed one; `run_on_schedule` asks
+# whether one is due this often.
 DUE_AFTER = timedelta(hours=24)
+SCHEDULE_INTERVAL = timedelta(hours=1)
 
 
 def look_back_hours(now: datetime, last_success: datetime | None) -> int:
@@ -113,9 +116,6 @@ class FetchRunResult:
     @property
     def ran(self) -> bool:
         return self.status == "ran"
-
-
-SCHEDULE_INTERVAL = timedelta(hours=1)
 
 
 class FetchRunStore(Protocol):
@@ -160,17 +160,15 @@ class FetchRunner:
 
     async def run_if_due(self, now: datetime, trigger: Trigger = "scheduled") -> FetchRunResult:
         """Run a Fetch Run if one is due at `now`, unless one is in progress."""
+        if self._in_progress:
+            return self._refused()
+        last_start = await self._store.last_start()
+        if last_start is not None and now - last_start < DUE_AFTER:
+            logger.debug("Fetch Run not due: the last one started at %s", last_start.isoformat(timespec="minutes"))
+            return FetchRunResult("not_due")
+        # claimed with no await since the due check, so it holds for the Fetch Run about to start
         if not self._claim():
             return FetchRunResult("in_progress")
-        try:
-            last_start = await self._store.last_start()
-        except BaseException:
-            self._in_progress = False
-            raise
-        if last_start is not None and now - last_start < DUE_AFTER:
-            self._in_progress = False
-            logger.info("Fetch Run not due: the last one started at %s", last_start.isoformat(timespec="minutes"))
-            return FetchRunResult("not_due")
         return await self._run_claimed(now, trigger)
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
@@ -182,10 +180,15 @@ class FetchRunner:
 
     def _claim(self) -> bool:
         if self._in_progress:
-            logger.info("Fetch Run refused: one is in progress")
+            self._refused()
             return False
         self._in_progress = True
         return True
+
+    @staticmethod
+    def _refused() -> FetchRunResult:
+        logger.info("Fetch Run refused: one is in progress")
+        return FetchRunResult("in_progress")
 
     async def _run_in_background(self, now: datetime, trigger: Trigger) -> None:
         try:
@@ -285,10 +288,12 @@ class FetchRunner:
 
 
 async def run_on_schedule(runner: FetchRunner, interval: timedelta = SCHEDULE_INTERVAL) -> None:
-    """Ask `runner` for a scheduled Fetch Run now and then every `interval`, until cancelled (#32)."""
+    """Ask `runner` for a scheduled Fetch Run now and then every `interval`, until cancelled (#32). The time
+    a Fetch Run takes counts towards the interval, so the daily start does not drift later each day."""
     while True:
+        started = time.monotonic()
         try:
             await runner.run_if_due(datetime.now(), trigger="scheduled")
         except Exception:
             logger.exception("Scheduled Fetch Run failed")
-        await asyncio.sleep(interval.total_seconds())
+        await asyncio.sleep(max(0.0, interval.total_seconds() - (time.monotonic() - started)))

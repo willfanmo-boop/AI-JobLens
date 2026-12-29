@@ -1,4 +1,4 @@
-"""Pins the Fetch Run (#31, #35): one call runs a Fetch Run over every Watched Search on each of its job boards
+"""Pins the Fetch Run (#31, #32, #35): a call runs a Fetch Run over every Watched Search on each of its job boards
 and records each pair's outcome as soon as that pair finishes. Each Watched Search × job board looks back to the
 start of its own last successful Fetch Run plus a 24 h buffer, at least 48 h and at most 30 days (30 days when it
 never succeeded), sent as `hours_old`, with `results_wanted = min(board cap, daily quota × look-back days)`. A pair
@@ -6,6 +6,10 @@ succeeds only when its board reported no error and returned at least one Job Pos
 anyway. Watched Searches run one after another with a pause from the configured range between them, the
 boards of one in parallel; a call while a Fetch Run is in progress is refused. A failed pair is logged at
 WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
+
+A call runs a Fetch Run only when one is due (#32): none has run yet, or 24 h have passed since the last one
+started, even a failed one; otherwise it returns `not_due`. A call from the schedule is recorded with trigger
+"scheduled" and is refused while a manual Fetch Run holds the lock.
 
 Drives `FetchRunner.run_if_due` with a fake JobSpy scrape, an in-memory Fetch Run record store, a pause that
 only records its durations, a fake upsert and indexer, and the shared DB / embedder / Milvus fakes.
@@ -58,6 +62,12 @@ def _runner(scrape=None, config=CONFIG, events=None):
                          scrape=scrape or FakeScrape(events=events), upsert=upsert, session_factory=FakeDb,
                          index=index, pause=pause)
     return runner, store, upsert, index
+
+
+async def _until_idle(runner):
+    """Wait until the Fetch Run in flight (e.g. a manual one started in the background) has ended."""
+    while runner.in_progress:
+        await asyncio.sleep(0.01)
 
 
 def _outcome(store, term, board) -> PairOutcome:
@@ -262,8 +272,7 @@ def test_the_look_back_is_at_least_48h():
 
     async def manual_fetch_run():  # not due yet, so only a manual Fetch Run comes this soon
         assert runner.start(NOW)
-        while runner.in_progress:
-            await asyncio.sleep(0.01)
+        await _until_idle(runner)
 
     asyncio.run(manual_fetch_run())
 
@@ -406,8 +415,7 @@ def test_a_scheduled_call_is_refused_while_a_manual_fetch_run_holds_the_lock():
             await asyncio.sleep(0.01)
         scheduled = await asyncio.wait_for(runner.run_if_due(NOW + timedelta(days=2)), timeout=1)
         release.set()
-        while runner.in_progress:
-            await asyncio.sleep(0.01)
+        await _until_idle(runner)
         return scheduled
 
     assert asyncio.run(scenario()).status == "in_progress"
