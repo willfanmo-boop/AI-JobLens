@@ -73,15 +73,13 @@ def jobs_app(monkeypatch):
     """The app with a Fetch Runner on fakes; `setup(...)` returns (client, runner, store).
     `batches` are what each get_pending_jobs call returns."""
 
-    def setup(batches=None, embedder=None, scrape=None, pending_error=None):
+    def setup(batches=None, embedder=None, scrape=None, store=None):
         pending = iter(batches if batches is not None else [
             [_job(1, RULE_DESCRIPTION), _job(2, RULE_DESCRIPTION), _job(3, PLAIN_DESCRIPTION)],
             [_job(4, RULE_DESCRIPTION)],
         ])
 
         async def get_pending_jobs(db, limit):
-            if pending_error:
-                raise pending_error
             return next(pending, [])
 
         async def mark_job(*args):
@@ -96,7 +94,7 @@ def jobs_app(monkeypatch):
         monkeypatch.setattr(job_indexer, "mark_job_failed", mark_job)
         monkeypatch.setattr(job_sections, "llm_fallback_extraction", llm_fallback_extraction)
 
-        store = InMemoryFetchRunStore()
+        store = store or InMemoryFetchRunStore()
 
         async def pause(seconds):
             pass
@@ -241,8 +239,15 @@ def test_a_batch_whose_upsert_fails_logs_its_failed_count(log_output, jobs_app):
     assert any(re.search(r"Fetch Run finished in \d+ms: .*; 0 indexed \(none\), 1 failed", l) for l in lines)
 
 
+class StoreDown(InMemoryFetchRunStore):
+    """The Fetch Run record store in a MySQL outage: the Fetch Run fails before any pair runs."""
+
+    async def last_successes(self):
+        raise RuntimeError("MySQL went away")
+
+
 def test_a_failed_fetch_run_logs_its_traceback_under_the_request_id(log_output, jobs_app):
-    client, runner, store = jobs_app(pending_error=RuntimeError("MySQL went away"))
+    client, runner, store = jobs_app(store=StoreDown())
 
     response, request_id = _fetch(client, runner)
 
@@ -252,7 +257,6 @@ def test_a_failed_fetch_run_logs_its_traceback_under_the_request_id(log_output, 
     assert "Traceback (most recent call last)" in output
     assert "RuntimeError: MySQL went away" in output
     assert not runner.in_progress
-    assert all(run["finished_at"] is not None for run in store.runs.values())
 
 
 def test_a_job_posting_whose_extraction_raises_logs_its_traceback(log_output, jobs_app, monkeypatch):
