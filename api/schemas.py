@@ -36,6 +36,17 @@ class FetchRunStarted(BaseModel):
     message: str
 
 
+class BoardStatusRecord(BaseModel):
+    board: str
+    last_success: datetime | None  # start of the latest Fetch Run in which the board succeeded
+    stale: bool                    # last success more than 48 h ago, or never
+
+
+class BoardStatusResponse(BaseModel):
+    boards: list[BoardStatusRecord]
+    in_progress: bool  # a Fetch Run is running
+
+
 class JobRecord(BaseModel):
     id: int
     source: str

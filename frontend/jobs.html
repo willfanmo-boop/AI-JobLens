@@ -21,6 +21,9 @@
         no body: starts a Fetch Run over the Watched Searches in the background
         returns: 202 { message } when started, 409 { detail: "Fetch Run in progress" } when one is running,
         403 for anyone but an admin (the button is shown only when the signed-in user's role is "admin")
+    • GET  {apiBase}/jobs/boards
+        returns: { boards: [{ board, last_success (ISO datetime | null), stale }], in_progress }
+        one "last updated" line per job board; a stale board (last success > 48 h ago, or never) gets a warning
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -278,6 +281,17 @@
                 </button>
               </sc-if>
             </div>
+            <!-- When each job board last succeeded (#36); a stale board (> 48 h, or never) gets a warning -->
+            <sc-if value="{{ hasBoards }}" hint-placeholder-val="{{ false }}">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 12px;font-size:12px;">
+                <sc-for list="{{ boardStatuses }}" as="b" hint-placeholder-count="2">
+                  <span style="{{ b.style }}" title="{{ b.title }}">{{ b.label }}</span>
+                </sc-for>
+                <sc-if value="{{ fetchInProgress }}" hint-placeholder-val="{{ false }}">
+                  <span style="padding:3px 9px;border-radius:7px;background:var(--act,#eef0fc);color:var(--ac,#4b54d4);font-weight:500;">Fetch Run in progress</span>
+                </sc-if>
+              </div>
+            </sc-if>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
               <div
                 style="flex:1;min-width:220px;display:flex;align-items:center;gap:9px;background:#f5f5f7;border:1px solid #ededf1;border-radius:10px;padding:0 13px;">
@@ -557,6 +571,7 @@ class Component extends DCLogic {
     jobs: [], jobsLoaded: false, loadingMore: false, jobSearch: '', filterRemote: false, filterType: 'all', filterLevel: 'all',
     jobOffset: 0, jobTotal: 0,
     fetching: false,
+    boards: [], fetchInProgress: false,
     toast: null, sidebarCollapsed: false,
   };
   listRef = React.createRef();
@@ -574,7 +589,7 @@ class Component extends DCLogic {
     this.auth.restore();   // BACKEND: GET /auth/me — 用本地 token 校验登录态
 
     // ═══════════════════════════════════════════════════════════════════════
-    // 【接口 1/3】GET /chat/sessions  ── 加载左侧边栏的历史对话列表
+    // 【接口 1/4】GET /chat/sessions  ── 加载左侧边栏的历史对话列表
     // ───────────────────────────────────────────────────────────────────────
     // 请求：无参数，只需带上 apiBase 前缀
     // 响应：{ sessions: [ { session_id, title, updated_at }, ... ] }
@@ -598,6 +613,7 @@ class Component extends DCLogic {
     } catch (e) { /* sidebar stays empty, not a crash */ }
 
     this.loadJobs(true);
+    this.loadBoards();
   }
   componentDidUpdate() { this.applyAccent(); }
 
@@ -627,7 +643,7 @@ class Component extends DCLogic {
     let ok = true;
     try {
       // ═══════════════════════════════════════════════════════════════════════
-      // 【接口 2/3】GET /jobs  ── 获取职位列表（支持分页 + 三种筛选条件）
+      // 【接口 2/4】GET /jobs  ── 获取职位列表（支持分页 + 三种筛选条件）
       // ───────────────────────────────────────────────────────────────────────
       // Query 参数（全部为可选，除 limit/offset 外）：
       //   limit      每页条数，固定传 24
@@ -684,12 +700,33 @@ class Component extends DCLogic {
     }
   }
 
+  // 【接口 4/4】GET /jobs/boards ── 每个 job board 最近一次成功的 Fetch Run 开始时间、是否超过 48 小时（stale），
+  // 以及是否有 Fetch Run 正在运行。失败时静默忽略：状态行不显示，不影响职位列表。
+  async loadBoards() {
+    try {
+      const res = await fetch(this.API + '/jobs/boards', { headers: window.Auth.headers() });
+      if (!res.ok) return;
+      const data = await res.json();
+      this.setState({ boards: data.boards || [], fetchInProgress: !!data.in_progress });
+    } catch (e) { /* the status line stays hidden */ }
+  }
+
+  boardLabel(b) { return ({ linkedin: 'LinkedIn', indeed: 'Indeed' })[b] || b; }
+
+  // "3h ago" / "2d ago" for a last success
+  sinceLabel(iso) {
+    const hours = Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
+    if (hours < 1) return 'just now';
+    if (hours < 48) return hours + 'h ago';
+    return Math.floor(hours / 24) + 'd ago';
+  }
+
   async onFetchJobs() {
     if (this.state.fetching) return;
     this.setState({ fetching: true });
     try {
       // ═══════════════════════════════════════════════════════════════════════
-      // 【接口 3/3】POST /jobs/fetch  ── 立即开始一次 Fetch Run（遍历全部 Watched Searches）
+      // 【接口 3/4】POST /jobs/fetch  ── 立即开始一次 Fetch Run（遍历全部 Watched Searches）
       // ───────────────────────────────────────────────────────────────────────
       // 无请求体：抓什么由 config/watched_searches.yaml 决定，Fetch Run 在后台运行。
       // 响应：202 { message }  已开始；409 { detail: "Fetch Run in progress" }  已有一次在运行（不排队）；
@@ -699,6 +736,7 @@ class Component extends DCLogic {
       const res = await fetch(this.API + '/jobs/fetch', { method: 'POST', headers: window.Auth.headers() });
       if (res.status === 202) {
         this.showToast('Fetch Run started — new jobs appear when it finishes');
+        this.setState({ fetchInProgress: true });
       } else if (res.status === 409) {
         this.showToast('A Fetch Run is already in progress');
       } else if (res.status === 403) {
@@ -785,6 +823,19 @@ class Component extends DCLogic {
       onTypeChange: (e) => { const v = e.target.value; this.setState({ filterType: v }, () => this.loadJobs(true)); },
       filterLevel: this.state.filterLevel,
       onLevelChange: (e) => { const v = e.target.value; this.setState({ filterLevel: v }, () => this.loadJobs(true)); },
+      hasBoards: this.state.boards.length > 0,
+      boardStatuses: this.state.boards.map(b => ({
+        label: (b.stale ? '⚠ ' : '') + this.boardLabel(b.board) + ' · '
+          + (b.last_success ? 'last updated ' + this.sinceLabel(b.last_success) : 'never updated'),
+        title: b.last_success
+          ? 'Last successful Fetch Run started ' + new Date(b.last_success).toLocaleString()
+            + (b.stale ? ' — more than 48 hours ago' : '')
+          : 'No Fetch Run has succeeded on this job board yet',
+        style: b.stale
+          ? 'padding:3px 9px;border-radius:7px;background:#fdf1e3;color:#a4550a;font-weight:500;'
+          : 'padding:3px 9px;border-radius:7px;background:#f4f4f6;color:#6c6c74;',
+      })),
+      fetchInProgress: this.state.fetchInProgress,
       onFetchJobs: () => this.onFetchJobs(),
       fetchBtnLabel: this.state.fetching ? 'Starting…' : 'Run Fetch Run now',
       fetchBtnStyle: { display: 'flex', alignItems: 'center', gap: '7px', padding: '8px 14px', borderRadius: '9px', border: '1px solid var(--ac,#4b54d4)', background: '#fff', color: 'var(--ac,#4b54d4)', fontFamily: 'inherit', fontSize: '13px', fontWeight: 600, cursor: this.state.fetching ? 'default' : 'pointer', opacity: this.state.fetching ? 0.6 : 1 },

@@ -7,6 +7,11 @@ the app (e.g. `--reload`) does not hit the job boards again and a failing board 
 a day (#32). `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run
 is in flight.
 
+`board_statuses(now)` is what the jobs page shows (#36, `GET /jobs/boards`): for each job board the Watched
+Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it
+(from the Fetch Run records), and whether that is more than `STALE_AFTER` (48 h) before `now`. A board that
+never succeeded is stale too. Silent staleness, such as a board that blocks every request, becomes visible.
+
 `run_on_schedule(runner)` is the caller behind scheduled Fetch Runs: the FastAPI lifespan runs it as a
 background task that calls `run_if_due` right away and then on the hour after that, until it is cancelled
 on shutdown. Whether a Fetch Run is due is left to `run_if_due`; the loop only keeps time and logs a call
@@ -83,6 +88,8 @@ LOOK_BACK_BUFFER = timedelta(hours=24)
 # whether one is due this often.
 DUE_AFTER = timedelta(hours=24)
 SCHEDULE_INTERVAL = timedelta(hours=1)
+# A job board whose last success is older than this is shown with a warning on the jobs page.
+STALE_AFTER = timedelta(hours=48)
 
 
 def look_back_hours(now: datetime, last_success: datetime | None) -> int:
@@ -117,6 +124,14 @@ class FetchRunResult:
     @property
     def ran(self) -> bool:
         return self.status == "ran"
+
+
+@dataclass(frozen=True)
+class BoardStatus:
+    """When a job board last succeeded: the start of the latest Fetch Run in which any pair on it did."""
+    board: str
+    last_success: datetime | None
+    stale: bool
 
 
 class FetchRunStore(Protocol):
@@ -171,6 +186,15 @@ class FetchRunner:
         if not self._claim():
             return FetchRunResult("in_progress")
         return await self._run_claimed(now, trigger)
+
+    async def board_statuses(self, now: datetime) -> list[BoardStatus]:
+        """For each job board the Watched Searches name, its last success and whether it is stale at `now`."""
+        boards = dict.fromkeys(b for search in self._config.watched_searches for b in search.boards)
+        last: dict[str, datetime] = {}
+        for (_, _, board), started_at in (await self._store.last_successes()).items():
+            last[board] = max(last.get(board, started_at), started_at)
+        return [BoardStatus(board, last.get(board),
+                            stale=board not in last or now - last[board] > STALE_AFTER) for board in boards]
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
         """Start a Fetch Run in the background, due or not; False when one is in progress."""

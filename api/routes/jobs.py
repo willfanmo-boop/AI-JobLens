@@ -1,11 +1,12 @@
 import logging
+from dataclasses import asdict
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import require_admin
-from api.schemas import FetchRunStarted, JobListResponse, JobRecord
+from api.deps import get_identity, require_admin
+from api.schemas import BoardStatusRecord, BoardStatusResponse, FetchRunStarted, JobListResponse, JobRecord
 from db.crud import count_jobs, list_jobs
 from db.session import get_db
 
@@ -21,6 +22,16 @@ async def fetch_jobs(http_request: Request):
     if not http_request.app.state.fetch_runner.start(datetime.now(), trigger="manual"):
         raise HTTPException(status_code=409, detail="Fetch Run in progress")
     return FetchRunStarted(message="Fetch Run started")
+
+
+@router.get("/boards", response_model=BoardStatusResponse, dependencies=[Depends(get_identity)])
+async def board_statuses(http_request: Request):
+    """For each job board, when it last succeeded and whether that is more than 48 h ago, plus whether a
+    Fetch Run is in progress (#36). Open to any Identity; the jobs page shows it."""
+    runner = http_request.app.state.fetch_runner
+    statuses = await runner.board_statuses(datetime.now())
+    return BoardStatusResponse(boards=[BoardStatusRecord(**asdict(s)) for s in statuses],
+                               in_progress=runner.in_progress)
 
 
 @router.get("", response_model=JobListResponse)
