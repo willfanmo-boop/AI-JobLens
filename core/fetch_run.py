@@ -108,6 +108,11 @@ def look_back_hours(now: datetime, last_success: datetime | None) -> int:
     return math.ceil(look_back / timedelta(hours=1))
 
 
+def _with_error(error: str | None, stage: str, e: Exception) -> str:
+    """`error`, if any, followed by the exception `e` raised at `stage` ("save failed: " and the like)."""
+    return "; ".join(filter(None, (error, f"{stage}{type(e).__name__}: {e}")))
+
+
 @dataclass(frozen=True)
 class PairOutcome:
     """What one Watched Search × job board did in a Fetch Run, as recorded."""
@@ -288,7 +293,7 @@ class FetchRunner:
                 else UpsertCounts()
         except Exception as e:
             saved = UpsertCounts()
-            error = "; ".join(filter(None, (error, f"save failed: {type(e).__name__}: {e}")))
+            error = _with_error(error, "save failed: ", e)
         outcome = PairOutcome(search.search_term, search.location, board, look_back, wanted,
                               len(pair.rows), saved.new, saved.changed, error,
                               succeeded=error is None and len(pair.rows) >= 1)
@@ -296,8 +301,7 @@ class FetchRunner:
             await self._store.record_pair(run_id, outcome)
         except Exception as e:
             # not recorded, so the next Fetch Run cannot count it as a success: report it as failed
-            outcome = replace(outcome, succeeded=False, error="; ".join(
-                filter(None, (outcome.error, f"record failed: {type(e).__name__}: {e}"))))
+            outcome = replace(outcome, succeeded=False, error=_with_error(outcome.error, "record failed: ", e))
         self._log_pair(outcome, pair.raised)
         return outcome, pair.warnings
 
@@ -308,7 +312,7 @@ class FetchRunner:
                 results_wanted=wanted, hours_old=look_back, country_indeed=self._config.indeed_country,
                 fetch_description=True)
         except Exception as e:
-            return _Scraped([], f"{type(e).__name__}: {e}", 0, raised=True)
+            return _Scraped([], _with_error(None, "", e), 0, raised=True)
         attrs = df.attrs or {}
         error = (attrs.get("errors") or {}).get(board)
         warnings = sum(len(w) for w in (attrs.get("warnings") or {}).values())
