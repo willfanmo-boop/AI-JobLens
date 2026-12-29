@@ -397,3 +397,8 @@ class MySqlFetchRunStore:
         async with self._session_factory() as db:
             rows = (await db.execute(stmt)).all()
         return {(term, location, board): started for term, location, board, started in rows}
+
+    async def last_start(self) -> datetime | None:
+        """The start of the latest Fetch Run, whether it succeeded, failed or was cut short."""
+        async with self._session_factory() as db:
+            return (await db.execute(select(func.max(FetchRun.started_at)))).scalar_one()

@@ -226,6 +226,9 @@ class InMemoryFetchRunStore:
                 last[key] = max(last.get(key, started), started)
         return last
 
+    async def last_start(self):
+        return max((run["started_at"] for run in self.runs.values()), default=None)
+
 
 class FakeUpsert:
     """Every Job Posting it is given is new."""

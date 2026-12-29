@@ -50,11 +50,14 @@ docker compose up -d              # etcd + MinIO + Milvus
 uv run uvicorn main:app --reload  # keep one worker: BGE-M3 loads once per process
 ```
 
-On startup the app creates the MySQL tables and Milvus collections and loads BGE-M3 (the first run downloads about 2 GB). Then fill the Job Posting index and ask something:
+On startup the app creates the MySQL tables and Milvus collections and loads BGE-M3 (the first run downloads about 2 GB).
+
+**Automatic Fetch Runs.** While the app runs, it keeps the Job Postings current by itself: right after startup and then once an hour it checks whether a Fetch Run is due, which is 24 hours after the last Fetch Run *started*, even a failed one. So the first start (or the first after a holiday) fills or catches up the Job Posting index straight away, while restarting many times a day (e.g. with `--reload`) does not hit the job boards again. A scheduled Fetch Run is recorded with trigger `scheduled`; one that comes while a manual Fetch Run is running is skipped, so the two never overlap. Only new or changed Job Postings are embedded.
+
+To run one now regardless, and then ask something:
 
 ```bash
-# run a Fetch Run over the Watched Searches in the background (202; 409 if one is already running);
-# only new or changed Job Postings are embedded
+# run a manual Fetch Run over the Watched Searches in the background (202; 409 if one is already running)
 curl -X POST localhost:8000/jobs/fetch
 
 # chat as a guest

@@ -203,7 +203,8 @@ def test_a_call_while_a_fetch_run_is_in_progress_is_refused_at_once():
     assert first.ran
     assert not second.ran and second.status == "in_progress"
     assert len(store.runs) == 1
-    assert asyncio.run(runner.run_if_due(NOW)).ran  # the lock is released once the Fetch Run ends
+    # the lock is released once the Fetch Run ends
+    assert asyncio.run(runner.run_if_due(NOW + timedelta(days=1))).ran
 
 
 def test_a_failed_pair_logs_a_warning_and_the_fetch_run_one_summary_line_under_one_id(log_output):
@@ -255,7 +256,16 @@ def test_a_pair_looks_back_to_the_start_of_its_last_success_plus_a_24h_buffer():
 
 
 def test_the_look_back_is_at_least_48h():
-    scrape = _run_at(NOW - timedelta(hours=12), NOW)
+    scrape = FakeScrape()
+    runner, _, _, _ = _runner(scrape, config=ONE_SEARCH)
+    asyncio.run(runner.run_if_due(NOW - timedelta(hours=12)))
+
+    async def manual_fetch_run():  # not due yet, so only a manual Fetch Run comes this soon
+        assert runner.start(NOW)
+        while runner.in_progress:
+            await asyncio.sleep(0.01)
+
+    asyncio.run(manual_fetch_run())
 
     assert _sent(scrape, since=2) == {("linkedin", 48, 50), ("indeed", 48, 50)}
 
@@ -338,3 +348,67 @@ def test_a_pair_is_recorded_as_soon_as_it_finishes_so_an_interrupted_fetch_run_k
     since = len(scrape.calls)
     asyncio.run(runner.run_if_due(NOW))
     assert _sent(scrape, since=since) == {("linkedin", 96, 100), ("indeed", LOOK_BACK_HOURS, 300)}
+
+
+# ── Whether a Fetch Run is due (#32) ──────────────────────────────────────────────────────────────────────
+def test_a_fetch_run_is_not_due_under_24h_since_the_last_one_started():
+    scrape = FakeScrape()
+    runner, store, _, _ = _runner(scrape, config=ONE_SEARCH)
+    asyncio.run(runner.run_if_due(NOW - timedelta(hours=23, minutes=59)))
+    calls = len(scrape.calls)
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert not result.ran and result.status == "not_due"
+    assert len(scrape.calls) == calls and len(store.runs) == 1
+
+
+def test_a_fetch_run_is_due_when_none_has_run_and_is_recorded_as_scheduled():
+    runner, store, _, _ = _runner(config=ONE_SEARCH)
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert result.ran
+    assert [run["trigger"] for run in store.runs.values()] == ["scheduled"]
+
+
+def test_a_fetch_run_is_due_24h_after_the_last_one_started():
+    runner, store, _, _ = _runner(config=ONE_SEARCH)
+    asyncio.run(runner.run_if_due(NOW - timedelta(hours=24)))
+
+    assert asyncio.run(runner.run_if_due(NOW)).ran
+    assert len(store.runs) == 2
+
+
+def test_due_ness_is_measured_from_the_start_of_a_failed_fetch_run_too():
+    blocked = {("software engineer", board): scrape_frame(board, rows=0, error="429 Too Many Requests")
+               for board in ("linkedin", "indeed")}
+    scrape = FakeScrape(blocked)
+    runner, store, _, _ = _runner(scrape, config=ONE_SEARCH)
+    asyncio.run(runner.run_if_due(NOW - timedelta(hours=2)))  # every pair failed
+
+    assert asyncio.run(runner.run_if_due(NOW)).status == "not_due"
+    assert len(scrape.calls) == 2 and len(store.runs) == 1
+
+
+def test_a_scheduled_call_is_refused_while_a_manual_fetch_run_holds_the_lock():
+    started, release = threading.Event(), threading.Event()
+
+    def hold(kwargs):
+        started.set()
+        release.wait(5)
+
+    runner, store, _, _ = _runner(FakeScrape(before=hold), config=ONE_SEARCH)
+
+    async def scenario():
+        assert runner.start(NOW, trigger="manual")
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        scheduled = await asyncio.wait_for(runner.run_if_due(NOW + timedelta(days=2)), timeout=1)
+        release.set()
+        while runner.in_progress:
+            await asyncio.sleep(0.01)
+        return scheduled
+
+    assert asyncio.run(scenario()).status == "in_progress"
+    assert [run["trigger"] for run in store.runs.values()] == ["manual"]

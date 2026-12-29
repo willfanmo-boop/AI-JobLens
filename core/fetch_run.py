@@ -1,9 +1,15 @@
 """Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #35).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
-and returns whether it ran and, if so, each Watched Search × job board outcome; for now every call is
-due, and judging due-ness from the Fetch Run records comes later (#28). `start(now, trigger)` is the
-manual Fetch Run (below). `in_progress` says whether a Fetch Run is in flight.
+and returns whether it ran and, if so, each Watched Search × job board outcome. A Fetch Run is due 24 h
+after the last one *started* (`FetchRunStore.last_start`), even a failed or cut-short one, so restarting
+the app (e.g. `--reload`) does not hit the job boards again and a failing board is requested at most once
+a day (#32). `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run
+is in flight.
+
+`run_on_schedule(runner)` is the scheduled way in: the FastAPI lifespan runs it as a background task that
+calls `run_if_due` right away and then once an hour, until it is cancelled on shutdown. It holds no
+logic of its own.
 
 A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
@@ -71,6 +77,8 @@ PairKey = tuple[str, str, str]  # (search term, location, job board)
 MAX_LOOK_BACK = timedelta(days=EXPIRY_DAYS)
 MIN_LOOK_BACK = timedelta(hours=48)
 LOOK_BACK_BUFFER = timedelta(hours=24)
+# A Fetch Run is due this long after the last one started, even a failed one.
+DUE_AFTER = timedelta(hours=24)
 
 
 def look_back_hours(now: datetime, last_success: datetime | None) -> int:
@@ -99,12 +107,15 @@ class PairOutcome:
 
 @dataclass(frozen=True)
 class FetchRunResult:
-    status: Literal["ran", "in_progress"]
+    status: Literal["ran", "in_progress", "not_due"]
     outcomes: tuple[PairOutcome, ...] = ()
 
     @property
     def ran(self) -> bool:
         return self.status == "ran"
+
+
+SCHEDULE_INTERVAL = timedelta(hours=1)
 
 
 class FetchRunStore(Protocol):
@@ -118,6 +129,10 @@ class FetchRunStore(Protocol):
 
     async def last_successes(self) -> dict[PairKey, datetime]:
         """For each pair that ever succeeded, the start of the latest Fetch Run in which it did."""
+        ...
+
+    async def last_start(self) -> datetime | None:
+        """The start of the latest Fetch Run, whatever its outcome; None before the first."""
         ...
 
 
@@ -144,9 +159,18 @@ class FetchRunner:
         return self._in_progress
 
     async def run_if_due(self, now: datetime, trigger: Trigger = "scheduled") -> FetchRunResult:
-        """Run a Fetch Run if one is due at `now` (for now: always), unless one is in progress."""
+        """Run a Fetch Run if one is due at `now`, unless one is in progress."""
         if not self._claim():
             return FetchRunResult("in_progress")
+        try:
+            last_start = await self._store.last_start()
+        except BaseException:
+            self._in_progress = False
+            raise
+        if last_start is not None and now - last_start < DUE_AFTER:
+            self._in_progress = False
+            logger.info("Fetch Run not due: the last one started at %s", last_start.isoformat(timespec="minutes"))
+            return FetchRunResult("not_due")
         return await self._run_claimed(now, trigger)
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
@@ -258,3 +282,13 @@ class FetchRunner:
             logger.warning("%s failed after %d Job Postings: %s", pair, o.returned, o.error)
         else:
             logger.warning("%s failed: %s", pair, o.error)
+
+
+async def run_on_schedule(runner: FetchRunner, interval: timedelta = SCHEDULE_INTERVAL) -> None:
+    """Ask `runner` for a scheduled Fetch Run now and then every `interval`, until cancelled (#32)."""
+    while True:
+        try:
+            await runner.run_if_due(datetime.now(), trigger="scheduled")
+        except Exception:
+            logger.exception("Scheduled Fetch Run failed")
+        await asyncio.sleep(interval.total_seconds())

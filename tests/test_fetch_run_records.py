@@ -1,7 +1,7 @@
 """Pins the Fetch Run records (#31, #35): create_all makes one table of Fetch Runs (start, finish, trigger) and
 one of Watched Search × job board outcomes, and the MySQL record store writes each pair as it is recorded, so a
 Fetch Run cut short before it finishes keeps the pairs already done. Each pair's last success, the start of the
-latest Fetch Run it succeeded in, is derived from these rows.
+latest Fetch Run it succeeded in, is derived from these rows, and so is the last start of any Fetch Run (#32).
 
 Runs `MySqlFetchRunStore` against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
@@ -86,3 +86,20 @@ def test_each_pairs_last_success_is_the_start_of_the_latest_fetch_run_it_succeed
     assert found["before"] == {}
     assert found["after"] == {("software engineer", "Canada", "linkedin"): datetime(2026, 12, 20, 9, 0),
                               ("software engineer", "Canada", "indeed"): datetime(2026, 12, 22, 9, 0)}
+
+
+def test_the_last_start_is_the_latest_fetch_run_start_whatever_its_outcome():
+    found = {}
+
+    async def scenario(store):
+        found["before"] = await store.last_start()
+        first = await store.start(datetime(2026, 12, 20, 9, 0), "scheduled")
+        await store.record_pair(first, replace(OUTCOME, error=None, succeeded=True))
+        await store.finish(first, datetime(2026, 12, 20, 9, 10))
+        second = await store.start(datetime(2026, 12, 21, 9, 0), "scheduled")  # failed and cut short
+        await store.record_pair(second, OUTCOME)
+        found["after"] = await store.last_start()
+
+    _records(scenario)
+
+    assert found == {"before": None, "after": datetime(2026, 12, 21, 9, 0)}
