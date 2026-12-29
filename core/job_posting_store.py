@@ -39,7 +39,17 @@ async def save_job_postings(job_dicts: list[dict], upsert=upsert_jobs, session_f
 async def index_and_expire(embedder: Embedder, milvus: MilvusClient, index=index_pending_jobs
                            ) -> tuple[IndexReport, int]:
     """Index the pending Job Postings (also re-scraped ones whose description changed) and remove Expired
-    Job Postings from Milvus. Returns the index report and how many Expired Job Postings were removed."""
-    report = await index(embedder, milvus)
-    expired = await asyncio.to_thread(delete_expired_jobs, milvus)
+    Job Postings from Milvus. Returns the index report and how many Expired Job Postings were removed.
+    Either step that raises is logged with its traceback and counts as nothing done, and never stops
+    the other (#37)."""
+    try:
+        report = await index(embedder, milvus)
+    except Exception:
+        logger.exception("Indexing pending Job Postings failed")
+        report = IndexReport()
+    try:
+        expired = await asyncio.to_thread(delete_expired_jobs, milvus)
+    except Exception:
+        logger.exception("Removing Expired Job Postings failed")
+        expired = 0
     return report, expired

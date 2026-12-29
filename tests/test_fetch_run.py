@@ -3,8 +3,9 @@ and records each pair's outcome as soon as that pair finishes. Each Watched Sear
 start of its own last successful Fetch Run plus a 24 h buffer, at least 48 h and at most 30 days (30 days when it
 never succeeded), sent as `hours_old`, with `results_wanted = min(board cap, daily quota × look-back days)`. A pair
 succeeds only when its board reported no error and returned at least one Job Posting; partial rows are saved
-anyway. A scrape, save or record that raises fails only its own pair, and the Fetch Run carries on to indexing
-(#37). Watched Searches run one after another with a pause from the configured range between them, the
+anyway. A scrape, save or record that raises fails only its own pair, and the Fetch Run carries on to indexing;
+indexing or Expired removal that raises is logged without stopping the other or the summary line (#37).
+Watched Searches run one after another with a pause from the configured range between them, the
 boards of one in parallel; a call while a Fetch Run is in progress is refused. A failed pair is logged at
 WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
 
@@ -52,14 +53,14 @@ class FakeIndex:
         return IndexReport(indexed=3, methods={"rule": 3})
 
 
-def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None):
+def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, index=None, milvus=None):
     events = events if events is not None else []
-    store, upsert, index = store or InMemoryFetchRunStore(), upsert or FakeUpsert(), FakeIndex()
+    store, upsert, index = store or InMemoryFetchRunStore(), upsert or FakeUpsert(), index or FakeIndex()
 
     async def pause(seconds):
         events.append(("pause", seconds))
 
-    runner = FetchRunner(config, store, FakeEmbedder(), FakeMilvus(delete_count=2),
+    runner = FetchRunner(config, store, FakeEmbedder(), milvus or FakeMilvus(delete_count=2),
                          scrape=scrape or FakeScrape(events=events), upsert=upsert, session_factory=FakeDb,
                          index=index, pause=pause)
     return runner, store, upsert, index
@@ -212,6 +213,55 @@ def test_recording_that_raises_fails_only_its_pair_and_the_fetch_run_carries_on_
                      r"indeed failed after 1 Job Postings: record failed: ConnectionError: MySQL server has gone "
                      r"away$", output, re.MULTILINE), output
     assert "4 pairs, 2 succeeded, 2 failed" in output
+
+
+class IndexDown(FakeIndex):
+    async def __call__(self, embedder, milvus):
+        self.calls += 1
+        raise ConnectionError("Milvus is down")
+
+
+class ExpiryCountingMilvus(FakeMilvus):
+    """Counts Expired Job Posting removals; raises on them when given `error`."""
+
+    def __init__(self, error=None):
+        super().__init__(delete_count=2)
+        self.deletes, self.error = 0, error
+
+    def delete(self, collection, **kwargs):
+        self.deletes += 1
+        if self.error:
+            raise self.error
+        return super().delete(collection, **kwargs)
+
+
+def test_indexing_that_raises_is_logged_and_expired_removal_and_the_summary_still_happen(log_output):
+    milvus = ExpiryCountingMilvus()
+    runner, store, _, _ = _runner(index=IndexDown(), milvus=milvus)
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert result.ran and len(result.outcomes) == 4
+    assert milvus.deletes == 1
+    output = log_output.getvalue()
+    assert re.search(r"ERROR \[\w+\] core\.job_posting_store: Indexing pending Job Postings failed$", output,
+                     re.MULTILINE), output
+    assert "ConnectionError: Milvus is down" in output
+    assert re.search(r"Fetch Run finished in \d+ms: 4 pairs, 4 succeeded, 0 failed; .* 0 indexed \(none\), "
+                     r"0 failed, 2 Expired removed", output), output
+
+
+def test_expired_removal_that_raises_is_logged_and_the_summary_still_happens(log_output):
+    runner, _, _, index = _runner(milvus=ExpiryCountingMilvus(error=ConnectionError("Milvus is down")))
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert result.ran and len(result.outcomes) == 4 and index.calls == 1
+    output = log_output.getvalue()
+    assert re.search(r"ERROR \[\w+\] core\.job_posting_store: Removing Expired Job Postings failed$", output,
+                     re.MULTILINE), output
+    assert re.search(r"Fetch Run finished in \d+ms: 4 pairs, .* 3 indexed \(rule=3\), 0 failed, 0 Expired removed",
+                     output), output
 
 
 def test_failed_pairs_are_not_retried_within_the_fetch_run():

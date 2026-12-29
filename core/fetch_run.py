@@ -38,7 +38,8 @@ A Fetch Run:
   outage) to its own pair too (#37): a save error records the pair as failed with "save failed: …" and
   no new or changed Job Postings; a pair whose recording raises is reported failed with "record
   failed: …" in the result and the logs, since the next Fetch Run cannot count an unrecorded success.
-  The rest of the Fetch Run, indexing and Expired removal included, carries on. `fetch_runs` gets no
+  The rest of the Fetch Run, indexing and Expired removal included, carries on, and an indexing or
+  Expired removal error is logged without stopping the other step or the summary line. `fetch_runs` gets no
   error marker: the failed pairs carry the error, and `board_statuses` turns stale when saves keep
   failing;
 - saves each pair's Job Postings through the shared upsert (`core/job_posting_store.py`) as soon as that
