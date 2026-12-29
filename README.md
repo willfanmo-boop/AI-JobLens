@@ -54,7 +54,7 @@ On startup the app creates the MySQL tables and Milvus collections and loads BGE
 
 **Automatic Fetch Runs.** While the app runs, it keeps the Job Postings current by itself: right after startup and then once an hour it checks whether a Fetch Run is due, which is 24 hours after the last Fetch Run *started*, even a failed one. So the first start (or the first after a holiday) fills or catches up the Job Posting index straight away, while restarting many times a day (e.g. with `--reload`) does not hit the job boards again. A scheduled Fetch Run is recorded with trigger `scheduled`; one that comes while a manual Fetch Run is running is skipped, so the two never overlap. Only new or changed Job Postings are embedded.
 
-**Admins.** Only an admin can start a Fetch Run by hand, so visitors cannot spend the job boards' request budget. Register an account (in the UI or with `/auth/register`), then make it an admin by email:
+**Admins.** Only an Admin can start a Fetch Run by hand, so anonymous visitors and ordinary users cannot spend the job boards' request budget. Register an account (in the UI or with `/auth/register`), then make it an admin by email:
 
 ```bash
 uv run python -m scripts.grant_admin you@example.com   # exits non-zero if no user has that email
@@ -66,7 +66,7 @@ To run one now regardless, and then ask something:
 
 ```bash
 # log in as an admin, then run a manual Fetch Run over the Watched Searches in the background
-# (202; 409 if one is already running; 403 for a guest or a non-admin user)
+# (202; 409 if one is already running; 403 for a guest or a non-admin user; 401 with no or a bad token)
 TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
   -d '{"email": "you@example.com", "password": "..."}' | jq -r .access_token)
 curl -X POST localhost:8000/jobs/fetch -H "Authorization: Bearer $TOKEN"

@@ -189,7 +189,7 @@ def test_a_manual_job_fetch_by_anyone_but_an_admin_returns_403_and_starts_no_fet
     _wait_until_idle(runner)
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Only an admin can start a Fetch Run"}
+    assert response.json() == {"detail": "Admin only"}
     assert store.runs == {}
 
 

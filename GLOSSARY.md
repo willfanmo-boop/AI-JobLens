@@ -34,6 +34,10 @@ _Avoid_: segment, field
 Whoever is making a request: either a registered user or an anonymous visitor. It owns Resumes and chat sessions.
 _Avoid_: user (when an anonymous visitor is also meant), account
 
+**Admin**:
+A registered user whose role is "admin", granted by `scripts/grant_admin.py`. Only an Admin can start a Fetch Run by hand.
+_Avoid_: superuser, staff
+
 **Active Resume**:
 The one Resume of an Identity that retrieval currently uses. A newly uploaded Resume replaces it only once fully indexed.
 _Avoid_: current resume, latest resume
