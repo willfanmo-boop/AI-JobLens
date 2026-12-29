@@ -1,9 +1,10 @@
-"""Pins the Fetch Run (#31, #32, #35): a call runs a Fetch Run over every Watched Search on each of its job boards
+"""Pins the Fetch Run (#31, #32, #35, #37): a call runs a Fetch Run over every Watched Search on each of its job boards
 and records each pair's outcome as soon as that pair finishes. Each Watched Search × job board looks back to the
 start of its own last successful Fetch Run plus a 24 h buffer, at least 48 h and at most 30 days (30 days when it
 never succeeded), sent as `hours_old`, with `results_wanted = min(board cap, daily quota × look-back days)`. A pair
 succeeds only when its board reported no error and returned at least one Job Posting; partial rows are saved
-anyway. Watched Searches run one after another with a pause from the configured range between them, the
+anyway. A scrape, save or record that raises fails only its own pair, and the Fetch Run carries on to indexing
+(#37). Watched Searches run one after another with a pause from the configured range between them, the
 boards of one in parallel; a call while a Fetch Run is in progress is refused. A failed pair is logged at
 WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
 
@@ -51,9 +52,9 @@ class FakeIndex:
         return IndexReport(indexed=3, methods={"rule": 3})
 
 
-def _runner(scrape=None, config=CONFIG, events=None):
+def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None):
     events = events if events is not None else []
-    store, upsert, index = InMemoryFetchRunStore(), FakeUpsert(), FakeIndex()
+    store, upsert, index = store or InMemoryFetchRunStore(), upsert or FakeUpsert(), FakeIndex()
 
     async def pause(seconds):
         events.append(("pause", seconds))
@@ -145,6 +146,72 @@ def test_a_scrape_that_raises_fails_only_its_pair_while_the_other_board_succeeds
     assert not failed.succeeded and "Indeed is down" in failed.error
     assert _outcome(store, "software engineer", "linkedin").succeeded
     assert result.ran and len(store.pairs) == 4
+
+
+class UpsertDownOn(FakeUpsert):
+    """Raises, as the MySQL upsert does in an outage, when given Job Postings from `board`."""
+
+    def __init__(self, board):
+        super().__init__()
+        self.board = board
+
+    async def __call__(self, db, job_dicts):
+        if any(j["job_url"].startswith(f"https://{self.board}.") for j in job_dicts):
+            raise ConnectionError("MySQL server has gone away")
+        return await super().__call__(db, job_dicts)
+
+
+def test_a_save_that_raises_fails_only_its_pair_and_the_fetch_run_carries_on_to_indexing(log_output):
+    runner, store, upsert, index = _runner(upsert=UpsertDownOn("indeed"))
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert result.ran and len(store.pairs) == 4
+    for term in ("software engineer", "data engineer"):
+        failed = _outcome(store, term, "indeed")
+        assert (failed.returned, failed.new, failed.changed, failed.succeeded) == (1, 0, 0, False)
+        assert failed.error == "save failed: ConnectionError: MySQL server has gone away"
+        assert _outcome(store, term, "linkedin").succeeded
+    assert index.calls == 1
+    assert all(run["finished_at"] is not None for run in store.runs.values())
+    output = log_output.getvalue()
+    assert re.search(r"WARNING \[\w+\] core\.fetch_run: Watched Search 'data engineer' in 'Canada' on indeed "
+                     r"failed after 1 Job Postings: save failed: ConnectionError: MySQL server has gone away$",
+                     output, re.MULTILINE), output
+    assert "4 pairs, 2 succeeded, 2 failed" in output
+
+
+class StoreDownOn(InMemoryFetchRunStore):
+    """Raises, as the MySQL record store does in an outage, when recording a pair on `board`."""
+
+    def __init__(self, board):
+        super().__init__()
+        self.board = board
+
+    async def record_pair(self, run_id, outcome):
+        if outcome.board == self.board:
+            raise ConnectionError("MySQL server has gone away")
+        await super().record_pair(run_id, outcome)
+
+
+def test_recording_that_raises_fails_only_its_pair_and_the_fetch_run_carries_on_to_indexing(log_output):
+    runner, store, _, index = _runner(store=StoreDownOn("indeed"))
+
+    result = asyncio.run(runner.run_if_due(NOW))
+
+    assert result.ran
+    assert sorted((o.search_term, o.board) for _, o in store.pairs) == [
+        ("data engineer", "linkedin"), ("software engineer", "linkedin")]
+    unrecorded = [o for o in result.outcomes if o.board == "indeed"]
+    assert len(unrecorded) == 2
+    assert all(not o.succeeded and o.error == "record failed: ConnectionError: MySQL server has gone away"
+               for o in unrecorded)
+    assert index.calls == 1
+    output = log_output.getvalue()
+    assert re.search(r"WARNING \[\w+\] core\.fetch_run: Watched Search 'software engineer' in 'Canada' on "
+                     r"indeed failed after 1 Job Postings: record failed: ConnectionError: MySQL server has gone "
+                     r"away$", output, re.MULTILINE), output
+    assert "4 pairs, 2 succeeded, 2 failed" in output
 
 
 def test_failed_pairs_are_not_retried_within_the_fetch_run():

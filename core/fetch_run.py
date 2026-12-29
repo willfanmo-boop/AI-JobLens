@@ -1,4 +1,4 @@
-"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35).
+"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35, #37).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
 and returns whether it ran and, if so, each Watched Search × job board outcome. A Fetch Run is due 24 h
@@ -34,6 +34,13 @@ A Fetch Run:
   error and zero or partial rows), so a blocked board is never mistaken for a quiet day. A scrape that
   raises fails only its own pair. Rows from a failed pair are saved anyway. Nothing is retried within
   the Fetch Run: the next one's look-back covers the gap;
+- contains a save or record error (the upsert or `FetchRunStore.record_pair` raising, e.g. a MySQL
+  outage) to its own pair too (#37): a save error records the pair as failed with "save failed: …" and
+  no new or changed Job Postings; a pair whose recording raises is reported failed with "record
+  failed: …" in the result and the logs, since the next Fetch Run cannot count an unrecorded success.
+  The rest of the Fetch Run, indexing and Expired removal included, carries on. `fetch_runs` gets no
+  error marker: the failed pairs carry the error, and `board_statuses` turns stale when saves keep
+  failing;
 - saves each pair's Job Postings through the shared upsert (`core/job_posting_store.py`) as soon as that
   pair's scrape is done, without waiting for its sibling boards, and records its outcome straight away,
   so a Fetch Run cut short keeps the successes of the pairs already done; then, once per Fetch Run,
@@ -60,7 +67,7 @@ import math
 import random
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Literal, Protocol
 
@@ -275,12 +282,22 @@ class FetchRunner:
         """Scrape, save, judge and record one Watched Search × job board as soon as it is done."""
         wanted = min(self._config.board_caps[board], self._config.daily_quota * look_back // 24)
         pair = await self._scrape_pair(search, board, look_back, wanted)
-        saved = await save_job_postings(pair.rows, self._upsert, self._session_factory) if pair.rows \
-            else UpsertCounts()
+        error = pair.error
+        try:
+            saved = await save_job_postings(pair.rows, self._upsert, self._session_factory) if pair.rows \
+                else UpsertCounts()
+        except Exception as e:
+            saved = UpsertCounts()
+            error = "; ".join(filter(None, (error, f"save failed: {type(e).__name__}: {e}")))
         outcome = PairOutcome(search.search_term, search.location, board, look_back, wanted,
-                              len(pair.rows), saved.new, saved.changed, pair.error,
-                              succeeded=pair.error is None and len(pair.rows) >= 1)
-        await self._store.record_pair(run_id, outcome)
+                              len(pair.rows), saved.new, saved.changed, error,
+                              succeeded=error is None and len(pair.rows) >= 1)
+        try:
+            await self._store.record_pair(run_id, outcome)
+        except Exception as e:
+            # not recorded, so the next Fetch Run cannot count it as a success: report it as failed
+            outcome = replace(outcome, succeeded=False, error="; ".join(
+                filter(None, (outcome.error, f"record failed: {type(e).__name__}: {e}"))))
         self._log_pair(outcome, pair.raised)
         return outcome, pair.warnings
 
