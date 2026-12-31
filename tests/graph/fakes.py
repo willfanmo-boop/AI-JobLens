@@ -230,6 +230,13 @@ class InMemoryFetchRunStore:
         return max((run["started_at"] for run in self.runs.values()), default=None)
 
 
+class FetchRunStoreDown(InMemoryFetchRunStore):
+    """The Fetch Run record store in a MySQL outage: a Fetch Run raises before any pair runs."""
+
+    async def last_successes(self):
+        raise RuntimeError("MySQL went away")
+
+
 class FakeUpsert:
     """Every Job Posting it is given is new."""
 

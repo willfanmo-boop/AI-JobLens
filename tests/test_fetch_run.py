@@ -6,8 +6,9 @@ succeeds only when its board reported no error and returned at least one Job Pos
 anyway. A scrape, save or record that raises fails only its own pair, and the Fetch Run carries on to indexing;
 indexing or Expired removal that raises is logged without stopping the other or the summary line (#37).
 Watched Searches run one after another with a pause from the configured range between them, the
-boards of one in parallel; a call while a Fetch Run is in progress is refused. A failed pair is logged at
-WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
+boards of one in parallel; a call while a Fetch Run is in progress is refused, and a Fetch Run stays in progress
+until it is over, the failure of one that raises logged and its claim released even when cancelled (#38). A
+failed pair is logged at WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
 
 A call runs a Fetch Run only when one is due (#32): none has run yet, or 24 h have passed since the last one
 started, even a failed one; otherwise it returns `not_due`. A call from the schedule is recorded with trigger
@@ -17,9 +18,12 @@ Drives `FetchRunner.run_if_due` with a fake JobSpy scrape, an in-memory Fetch Ru
 only records its durations, a fake upsert and indexer, and the shared DB / embedder / Milvus fakes.
 """
 import asyncio
+import logging
 import re
 import threading
 from datetime import datetime, timedelta
+
+import pytest
 
 from core.fetch_run import FetchRunner, PairOutcome
 from core.rag.job_indexer import EXPIRY_DAYS, IndexReport
@@ -30,6 +34,7 @@ from tests.graph.fakes import (
     FakeMilvus,
     FakeScrape,
     FakeUpsert,
+    FetchRunStoreDown,
     InMemoryFetchRunStore,
     log_lines,
     scrape_frame,
@@ -334,6 +339,40 @@ def test_a_call_while_a_fetch_run_is_in_progress_is_refused_at_once():
     assert asyncio.run(runner.run_if_due(NOW + timedelta(days=1))).ran
 
 
+def test_a_manual_fetch_run_that_raises_is_still_in_progress_while_its_failure_is_logged(log_output):
+    runner, _, _, _ = _runner(store=FetchRunStoreDown(), config=ONE_SEARCH)
+    in_progress_when_logged = []
+
+    class Watch(logging.Handler):
+        def emit(self, record):
+            if record.getMessage() == "Fetch Run failed":
+                in_progress_when_logged.append(runner.in_progress)
+
+    async def scenario():
+        assert runner.start(NOW)
+        await _until_idle(runner)
+
+    watch = Watch()
+    logging.getLogger("core.fetch_run").addHandler(watch)
+    try:
+        asyncio.run(scenario())
+    finally:
+        logging.getLogger("core.fetch_run").removeHandler(watch)
+
+    # so a caller that waits for `in_progress` to turn False finds the failure in the log (#38)
+    assert in_progress_when_logged == [True]
+    assert not runner.in_progress
+
+
+def test_a_scheduled_fetch_run_that_raises_releases_its_claim():
+    runner, _, _, _ = _runner(store=FetchRunStoreDown(), config=ONE_SEARCH)
+
+    with pytest.raises(RuntimeError, match="MySQL went away"):
+        asyncio.run(runner.run_if_due(NOW))
+
+    assert not runner.in_progress
+
+
 def test_a_failed_pair_logs_a_warning_and_the_fetch_run_one_summary_line_under_one_id(log_output):
     runner, _, _, _ = _runner(FakeScrape({
         ("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error="429 Too Many Requests"),
@@ -468,6 +507,7 @@ def test_a_pair_is_recorded_as_soon_as_it_finishes_so_an_interrupted_fetch_run_k
         return recorded_while_indeed_ran
 
     assert asyncio.run(interrupted()) == [("linkedin", True)]
+    assert not runner.in_progress  # a cancelled Fetch Run releases its claim (#38)
     assert [(o.board, o.succeeded) for _, o in store.pairs] == [("linkedin", True)]
 
     # the next Fetch Run looks back to that success for LinkedIn only

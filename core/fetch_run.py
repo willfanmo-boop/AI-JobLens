@@ -51,8 +51,10 @@ A Fetch Run:
   also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
 
 `FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background, due or not, and
-returns at once; one that raises is logged with its traceback under the caller's id. Who may call it is
-decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
+returns at once; one that raises is logged with its traceback under the caller's id. `in_progress` turns
+False only once a Fetch Run is over (#38): each way in releases its claim last, in a `finally`, so a caller
+waiting on it finds a manual Fetch Run's failure already logged, and a cancelled Fetch Run releases it too.
+Who may call it is decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
 
 Only one Fetch Run is in flight per process: a call while one runs is refused at once (`run_if_due`
 returns status `in_progress`, `start` returns False), never queued. A Fetch Run is claimed before either
@@ -198,7 +200,10 @@ class FetchRunner:
         # claimed with no await since the due check, so it holds for the Fetch Run about to start
         if not self._claim():
             return FetchRunResult("in_progress")
-        return await self._run_claimed(now, trigger)
+        try:
+            return FetchRunResult("ran", await self._run_under_one_id(now, trigger))
+        finally:
+            self._in_progress = False
 
     async def board_statuses(self, now: datetime) -> list[BoardStatus]:
         """For each job board the Watched Searches name, its last success and whether it is stale at `now`."""
@@ -230,21 +235,20 @@ class FetchRunner:
 
     async def _run_in_background(self, now: datetime, trigger: Trigger) -> None:
         try:
-            await self._run_claimed(now, trigger)
+            await self._run_under_one_id(now, trigger)
         except Exception:
             logger.exception("Fetch Run failed")
-
-    async def _run_claimed(self, now: datetime, trigger: Trigger) -> FetchRunResult:
-        try:
-            # a scheduled Fetch Run has no request: give its log lines an id of their own
-            current = request_id_var.get()
-            token = request_id_var.set(current if current != "-" else uuid.uuid4().hex[:6])
-            try:
-                return FetchRunResult("ran", await self._run(now, trigger))
-            finally:
-                request_id_var.reset(token)
         finally:
-            self._in_progress = False
+            self._in_progress = False  # last: once it reads False, the failure is in the log (#38)
+
+    async def _run_under_one_id(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...]:
+        # a scheduled Fetch Run has no request: give its log lines an id of their own
+        current = request_id_var.get()
+        token = request_id_var.set(current if current != "-" else uuid.uuid4().hex[:6])
+        try:
+            return await self._run(now, trigger)
+        finally:
+            request_id_var.reset(token)
 
     async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...]:
         started = time.perf_counter()

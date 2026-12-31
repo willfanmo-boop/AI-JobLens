@@ -33,7 +33,16 @@ from core.ingest.job_sections import Extraction
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
 from db.session import get_db
 from main import app
-from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, FakeScrape, FakeUpsert, InMemoryFetchRunStore, log_lines
+from tests.graph.fakes import (
+    FakeDb,
+    FakeEmbedder,
+    FakeMilvus,
+    FakeScrape,
+    FakeUpsert,
+    FetchRunStoreDown,
+    InMemoryFetchRunStore,
+    log_lines,
+)
 
 RULE_DESCRIPTION = """## Responsibilities
 - Build and operate the backend services that power our payments platform end to end.
@@ -239,15 +248,8 @@ def test_a_batch_whose_upsert_fails_logs_its_failed_count(log_output, jobs_app):
     assert any(re.search(r"Fetch Run finished in \d+ms: .*; 0 indexed \(none\), 1 failed", l) for l in lines)
 
 
-class StoreDown(InMemoryFetchRunStore):
-    """The Fetch Run record store in a MySQL outage: the Fetch Run fails before any pair runs."""
-
-    async def last_successes(self):
-        raise RuntimeError("MySQL went away")
-
-
 def test_a_failed_fetch_run_logs_its_traceback_under_the_request_id(log_output, jobs_app):
-    client, runner, store = jobs_app(store=StoreDown())
+    client, runner, store = jobs_app(store=FetchRunStoreDown())
 
     response, request_id = _fetch(client, runner)
 
