@@ -20,7 +20,8 @@ and changes three things:
 
 Proxies come from one injected `proxy_source`, called once per scrape. There are none today
 (`no_proxies`); a proxy pool can be tried later without touching the Fetch Run. `sleep` and `transport` (a
-`requests` adapter mounted on the scraper's session) are injected so tests run offline.
+`requests` adapter mounted on the scraper's session) are injected so tests run offline. The proxy source is
+chosen where the Fetch Runner is built (`core.fetch_run.JobBoardScrape`).
 """
 import random
 import time
@@ -30,11 +31,12 @@ import pandas as pd
 from jobspy import column_types
 from jobspy.linkedin import LinkedIn
 from jobspy.model import JobPost, ScraperInput
+from jobspy.util import configure_logging
 from requests.adapters import BaseAdapter
 
 ProxySource = Callable[[], list[str]]
 
-BOARD = "linkedin"
+LINKEDIN = "linkedin"
 
 
 def no_proxies() -> list[str]:
@@ -75,13 +77,16 @@ class LinkedInScrape:
     def __call__(self, *, known_job_urls: Collection[str], detail_pause_seconds: tuple[float, float],
                  **scrape_jobs_kwargs) -> pd.DataFrame:
         scraper_input = ScraperInput.model_validate(
-            {**scrape_jobs_kwargs, "site_name": [BOARD], "proxies": self._proxy_source()})
+            {**scrape_jobs_kwargs, "site_name": [LINKEDIN], "proxies": self._proxy_source()})
+        configure_logging(scraper_input.verbose)  # as scrape_jobs does
         scraper = _PacedLinkedIn(known_job_urls, detail_pause_seconds, self._sleep, self._transport)
         jobs = scraper.scrape(scraper_input)
-        df = pd.DataFrame([job.model_copy(update={"site": BOARD}).model_dump() for job in jobs],
+        df = pd.DataFrame([job.model_copy(update={"site": LINKEDIN}).model_dump() for job in jobs],
                           columns=list(JobPost.model_fields))
         if df.empty:
             df = df.astype(column_types)
-        df.attrs = {"errors": {BOARD: scraper.error} if scraper.error else {},
-                    "warnings": {BOARD: scraper.warnings} if scraper.warnings else {}}
+        else:  # newest first, as scrape_jobs sorts
+            df = df.sort_values(by="date_posted", ascending=False).reset_index(drop=True)
+        df.attrs = {"errors": {LINKEDIN: scraper.error} if scraper.error else {},
+                    "warnings": {LINKEDIN: scraper.warnings} if scraper.warnings else {}}
         return df

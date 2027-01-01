@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 from langchain_core.messages import messages_to_dict
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,9 +43,8 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     Description, and again whenever a save changes its description to a non-empty one. One saved
     without a description (missing, empty or whitespace only, stored as NULL) is kept as 'empty'
     and never indexed, so an empty posting never enters retrieval; a later save that brings its
-    description makes it pending. A later save without a description keeps the stored one, the
-    posting's index_status and its other detail-page fields (job type, level, pay): a known LinkedIn
-    Job Posting is saved from its search card only (#40). Its search-card fields are refreshed.
+    description makes it pending. A later save without a description keeps the stored one and the
+    posting's index_status; on LinkedIn it also keeps the other detail-page fields (`_refreshed`, #40).
     """
     if not job_dicts:
         return UpsertCounts()
@@ -69,11 +68,7 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
             (Job.description.is_not_distinct_from(new.description), Job.index_status),
             else_="pending",
         )),
-        # a save without a description (a detail page not read, or skipped for a known LinkedIn Job Posting,
-        # #40) keeps the stored description and the other detail-page fields
-        *[(f, func.coalesce(new.description, Job.description) if f == "description"
-           else case((new.description.is_(None), getattr(Job, f)), else_=new[f]) if f in _DETAIL_PAGE_FIELDS
-           else new[f]) for f in _UPSERT_FIELDS],
+        *[(f, _refreshed(f, new)) for f in _UPSERT_FIELDS],
     ]
     stmt = (stmt.on_conflict_do_update(index_elements=["job_url"], set_=dict(assignments)) if sqlite
             else stmt.on_duplicate_key_update(assignments))
@@ -184,6 +179,18 @@ _LEVEL_MAP = {
     "staff":            "senior",
     "principal":        "senior",
 }
+
+def _refreshed(field: str, new):
+    """What a save of a known Job Posting sets `field` to. A save without a description (its detail page not
+    read) keeps the stored description, and on LinkedIn the other detail-page fields too: a known LinkedIn
+    Job Posting is saved from its search card only (#40). Other boards give those fields in the search."""
+    if field == "description":
+        return func.coalesce(new.description, Job.description)
+    if field in _DETAIL_PAGE_FIELDS:
+        return case((and_(new.source == "linkedin", new.description.is_(None)), getattr(Job, field)),
+                    else_=new[field])
+    return new[field]
+
 
 def _normalize_level(raw: str | None) -> str | None:
     if not raw:

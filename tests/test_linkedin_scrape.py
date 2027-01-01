@@ -3,13 +3,15 @@
 saved from its search card only), the guest search sorted by date (`sortBy=DD`), and proxies taken from
 the injected proxy source. The result is shaped like JobSpy's `scrape_jobs` DataFrame.
 
-Drives `LinkedInScrape` over a fake HTTP transport that serves search pages and detail pages.
+Drives `LinkedInScrape`, and the Fetch Run's `JobBoardScrape` that routes LinkedIn to it, over a fake HTTP
+transport that serves search pages and detail pages.
 """
 from urllib.parse import parse_qs, urlparse
 
 import requests
 from requests.adapters import BaseAdapter
 
+from core.fetch_run import JobBoardScrape
 from core.linkedin_scrape import LinkedInScrape
 
 SEARCH = "/jobs-guest/jobs/api/seeMoreJobPostings/search"
@@ -140,3 +142,19 @@ def test_requests_go_through_the_proxies_of_the_proxy_source():
 
     assert transport.proxies_seen and all(p and "http://proxy.test:8080" in p.values()
                                           for p in transport.proxies_seen)
+
+
+def test_the_fetch_run_scrape_sends_linkedin_through_the_linkedin_scrape_it_was_built_with():
+    """The proxy source is chosen where the Fetch Runner is built, not inside the Fetch Run."""
+    events, others = [], []
+    transport = FakeLinkedIn(events)
+    scrape = JobBoardScrape(linkedin=LinkedInScrape(proxy_source=lambda: ["http://proxy.test:8080"],
+                                                    sleep=lambda s: None, transport=transport),
+                            others=lambda **kwargs: others.append(kwargs["site_name"]))
+
+    scrape(site_name=["indeed"], search_term="devops")
+    df = scrape(site_name=["linkedin"], search_term="devops", location="Canada", results_wanted=10,
+                fetch_description=True, known_job_urls=set(), detail_pause_seconds=(0.0, 0.0))
+
+    assert others == [["indeed"]]
+    assert len(df) == 10 and "http://proxy.test:8080" in transport.proxies_seen[0].values()

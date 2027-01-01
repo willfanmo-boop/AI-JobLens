@@ -21,7 +21,7 @@ A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
   between two of them, and the boards of one Watched Search in parallel (one JobSpy call per board);
 - scrapes LinkedIn with the paced LinkedIn scrape (`core/linkedin_scrape.py`, #40), other boards with
-  JobSpy's `scrape_jobs` (`scrape_job_board`). A LinkedIn pair is sent the job_urls of the LinkedIn Job
+  JobSpy's `scrape_jobs` (`JobBoardScrape`). A LinkedIn pair is sent the job_urls of the LinkedIn Job
   Postings already saved with a Job Description, read from MySQL just before it is scraped, whose detail
   pages it skips, and the configured pause before each other detail page. A lookup that raises fails only
   that pair, like a scrape that raises;
@@ -84,7 +84,7 @@ from pymilvus import MilvusClient
 
 from core.embedding import Embedder
 from core.job_posting_store import index_and_expire, save_job_postings, to_job_dicts
-from core.linkedin_scrape import LinkedInScrape
+from core.linkedin_scrape import LINKEDIN, LinkedInScrape
 from core.logging_config import elapsed_ms, request_id_var, truncate
 from core.rag.job_indexer import EXPIRY_DAYS, index_pending_jobs
 from core.watched_search_config import DETAIL_PAGE_BOARDS, WatchedSearch, WatchedSearchConfig
@@ -117,14 +117,17 @@ def look_back_hours(now: datetime, last_success: datetime | None) -> int:
     return math.ceil(look_back / timedelta(hours=1))
 
 
-_linkedin_scrape = LinkedInScrape()
+class JobBoardScrape:
+    """JobSpy's `scrape_jobs` for one job board, or `linkedin` (the paced LinkedIn scrape, #40) for LinkedIn.
+    Built where the Fetch Runner is, so a LinkedIn proxy source is chosen there, not in the Fetch Run."""
 
+    def __init__(self, linkedin: LinkedInScrape | None = None, others=scrape_jobs):
+        self._linkedin, self._others = linkedin or LinkedInScrape(), others
 
-def scrape_job_board(*, site_name: list[str], **kwargs):
-    """JobSpy's `scrape_jobs` for one job board, or the paced LinkedIn scrape for LinkedIn (#40)."""
-    if site_name == ["linkedin"]:
-        return _linkedin_scrape(**kwargs)
-    return scrape_jobs(site_name=site_name, **kwargs)
+    def __call__(self, *, site_name: list[str], **kwargs):
+        if site_name == [LINKEDIN]:
+            return self._linkedin(**kwargs)
+        return self._others(site_name=site_name, **kwargs)
 
 
 def _with_error(error: str | None, stage: str, e: Exception) -> str:
@@ -193,12 +196,12 @@ class _Scraped:
 
 class FetchRunner:
     def __init__(self, config: WatchedSearchConfig, store: FetchRunStore, embedder: Embedder,
-                 milvus: MilvusClient, *, scrape=scrape_job_board, upsert=upsert_jobs,
+                 milvus: MilvusClient, *, scrape: JobBoardScrape | None = None, upsert=upsert_jobs,
                  session_factory=AsyncSessionLocal, index=index_pending_jobs, pause=asyncio.sleep,
-                 known_job_urls=linkedin_job_urls_with_description):
+                 find_known_job_urls=linkedin_job_urls_with_description):
         self._config, self._store, self._embedder, self._milvus = config, store, embedder, milvus
-        self._scrape, self._upsert, self._session_factory = scrape, upsert, session_factory
-        self._known_job_urls = known_job_urls
+        self._scrape, self._upsert, self._session_factory = scrape or JobBoardScrape(), upsert, session_factory
+        self._find_known_job_urls = find_known_job_urls
         self._index, self._pause = index, pause
         self._in_progress = False
         self._background: asyncio.Task | None = None  # held so the running task is not garbage-collected
@@ -347,7 +350,7 @@ class FetchRunner:
         if board not in DETAIL_PAGE_BOARDS:
             return {}
         async with self._session_factory() as db:
-            known = await self._known_job_urls(db)
+            known = await self._find_known_job_urls(db)
         return {"known_job_urls": known, "detail_pause_seconds": self._config.detail_pause_seconds[board]}
 
     @staticmethod

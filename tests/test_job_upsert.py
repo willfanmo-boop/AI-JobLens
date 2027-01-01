@@ -3,6 +3,10 @@ Description (missing, empty or whitespace only) is kept but not pending, so an e
 enters retrieval; a later save that brings its description makes it pending. A posting with a
 description is pending on first save and again whenever its description changes.
 
+A known LinkedIn Job Posting saved from its search card only keeps its stored detail-page fields (job type,
+level, pay); other boards give those fields in the search itself, so theirs are always refreshed. The
+known LinkedIn Job Postings are those saved with a description (#40).
+
 Runs the real upsert against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
 import asyncio
@@ -143,6 +147,18 @@ def test_a_later_save_with_a_description_replaces_the_detail_page_fields(jobs_db
     job = jobs_db(scenario)
 
     assert {f: getattr(job, f) for f in DETAIL_FIELDS} == dict.fromkeys(DETAIL_FIELDS)
+
+
+def test_an_indeed_save_without_a_description_still_refreshes_job_type_and_pay(jobs_db):
+    """Indeed gives job type and pay in its search results, not on a detail page."""
+    async def scenario(db):
+        await upsert_jobs(db, [{**_posting(DESCRIPTION), **DETAIL_FIELDS, "site": "indeed"}])
+        await upsert_jobs(db, [{**_posting(), "site": "indeed", "job_type": "parttime"}])
+        return (await db.execute(select(Job))).scalar_one()
+
+    job = jobs_db(scenario)
+
+    assert (job.job_type, job.min_amount, job.description) == ("parttime", None, DESCRIPTION)
 
 
 def test_the_known_linkedin_job_postings_are_those_saved_with_a_description(jobs_db):

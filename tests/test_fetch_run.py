@@ -64,7 +64,7 @@ class FakeIndex:
 
 
 def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, index=None, milvus=None,
-            known_job_urls=no_known_job_urls):
+            find_known_job_urls=no_known_job_urls):
     events = events if events is not None else []
     store, upsert, index = store or InMemoryFetchRunStore(), upsert or FakeUpsert(), index or FakeIndex()
 
@@ -73,7 +73,7 @@ def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, in
 
     runner = FetchRunner(config, store, FakeEmbedder(), milvus or FakeMilvus(delete_count=2),
                          scrape=scrape or FakeScrape(events=events), upsert=upsert, session_factory=FakeDb,
-                         index=index, pause=pause, known_job_urls=known_job_urls)
+                         index=index, pause=pause, find_known_job_urls=find_known_job_urls)
     return runner, store, upsert, index
 
 
@@ -159,7 +159,7 @@ def test_a_linkedin_pair_is_sent_its_known_job_postings_and_the_detail_pause_and
         return known
 
     config = replace(CONFIG, detail_pause_seconds={"linkedin": (3.0, 7.0)})
-    runner, _, _, _ = _runner(scrape, config=config, known_job_urls=known_job_urls)
+    runner, _, _, _ = _runner(scrape, config=config, find_known_job_urls=known_job_urls)
 
     asyncio.run(runner.run_if_due(NOW))
 
@@ -173,7 +173,7 @@ def test_a_known_job_postings_lookup_that_raises_fails_only_the_linkedin_pair():
     async def known_job_urls(db):
         raise ConnectionError("MySQL is down")
 
-    runner, store, _, _ = _runner(known_job_urls=known_job_urls)
+    runner, store, _, _ = _runner(find_known_job_urls=known_job_urls)
 
     asyncio.run(runner.run_if_due(NOW))
 

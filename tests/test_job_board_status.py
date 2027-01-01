@@ -62,7 +62,7 @@ def boards_app(monkeypatch):
     def setup(scrape=None):
         store = InMemoryFetchRunStore()
         runner = FetchRunner(CONFIG, store, FakeEmbedder(), FakeMilvus(), scrape=scrape or FakeScrape(),
-                             upsert=FakeUpsert(), session_factory=FakeDb, known_job_urls=no_known_job_urls,
+                             upsert=FakeUpsert(), session_factory=FakeDb, find_known_job_urls=no_known_job_urls,
                              pause=pause)
         monkeypatch.setattr(app.state, "fetch_runner", runner, raising=False)
         monkeypatch.setattr(app.router, "lifespan_context", _no_lifespan)

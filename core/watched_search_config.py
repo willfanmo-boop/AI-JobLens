@@ -38,7 +38,8 @@ class WatchedSearchConfig:
     daily_quota: int
     board_caps: dict[str, int]
     pause_seconds: tuple[float, float]
-    # the file must give it; this default is JobSpy's own pause between LinkedIn search pages
+    # The loader requires it from the file; a config built in code (tests) gets JobSpy's own pause between
+    # LinkedIn search pages.
     detail_pause_seconds: dict[str, tuple[float, float]] = field(default_factory=lambda: {"linkedin": (3.0, 7.0)})
     indeed_country: str = "Canada"
 

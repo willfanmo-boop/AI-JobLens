@@ -30,6 +30,7 @@ dependencies = [
     "numpy>=2",
     "minio>=7.2",
     "cryptography>=51.0.1",
+    "requests>=2.34.2",
 ]
 
 [dependency-groups]
