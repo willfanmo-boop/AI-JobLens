@@ -52,7 +52,9 @@ uv run uvicorn main:app --reload  # keep one worker: BGE-M3 loads once per proce
 
 On startup the app creates the MySQL tables and Milvus collections and loads BGE-M3 (the first run downloads about 2 GB).
 
-**Automatic Fetch Runs.** While the app runs, it keeps the Job Postings current by itself: right after startup and then once an hour it checks whether a Fetch Run is due, which is 24 hours after the last Fetch Run *started*, even a failed one. So the first start (or the first after a holiday) fills or catches up the Job Posting index straight away, while restarting many times a day (e.g. with `--reload`) does not hit the job boards again. A scheduled Fetch Run is recorded with trigger `scheduled`; one that comes while a manual Fetch Run is running is skipped, so the two never overlap. Only new or changed Job Postings are embedded.
+**Automatic Fetch Runs.** While the app runs, it keeps the Job Postings current by itself in small, frequent Fetch Runs ([ADR 0006](docs/adr/0006-small-frequent-fetch-runs-from-the-own-ip.md)): right after startup and then every 30 minutes, it fetches the few Watched Searches that are due on each job board, then indexes what they returned. A Watched Search is due on a job board 12 hours after it was last tried there, whether or not that succeeded. Each Fetch Run takes the ones that waited longest, at most 2 on LinkedIn and 4 on Indeed, so LinkedIn never sees a burst of requests. Each fetch looks back to its Covered-Up-To point (see `GLOSSARY.md`) plus 12 hours, at most 30 days, so a machine that slept fills the gap when it wakes up. After a 429 from LinkedIn, no LinkedIn Watched Search is fetched for 2 hours; Indeed carries on. All of this is derived from the Fetch Run records, so restarting the app (e.g. with `--reload`) changes nothing. A scheduled Fetch Run is recorded with trigger `scheduled`; one that comes while a manual Fetch Run is running is skipped, so the two never overlap. Only new or changed Job Postings are embedded.
+
+**Upgrading a database made before #41:** run `uv run python -m scripts.migrate_covered_up_to` once before starting the app. It adds the truncation, Covered-Up-To and block columns to `fetch_run_pairs` and fills them in from the Fetch Runs already recorded.
 
 **Admins.** Only an Admin can start a Fetch Run by hand, so anonymous visitors and ordinary users cannot spend the job boards' request budget. Register an account (in the UI or with `/auth/register`), then make it an admin by email:
 
@@ -60,12 +62,12 @@ On startup the app creates the MySQL tables and Milvus collections and loads BGE
 uv run python -m scripts.grant_admin you@example.com   # exits non-zero if no user has that email
 ```
 
-The jobs page shows **Run Fetch Run now** only to an admin. To everyone it shows, per job board, when that board last succeeded, with a warning when that is more than 48 hours ago (or it never has): JobSpy does not raise when a board blocks it, so a blocked board would otherwise go stale silently.
+The jobs page shows **Run Fetch Run now** only to an admin. To everyone it shows, per job board, when that board last succeeded, with a warning when that is more than 24 hours ago (or it never has): JobSpy does not raise when a board blocks it, so a blocked board would otherwise go stale silently.
 
-To run one now regardless, and then ask something:
+To run one now, and then ask something (a manual Fetch Run takes the Watched Searches that waited longest, due or not, under the same per-board limits and LinkedIn pause):
 
 ```bash
-# log in as an admin, then run a manual Fetch Run over the Watched Searches in the background
+# log in as an admin, then run a manual Fetch Run in the background
 # (202; 409 if one is already running; 403 for a guest or a non-admin user; 401 with no or a bad token)
 TOKEN=$(curl -s -X POST localhost:8000/auth/login -H 'Content-Type: application/json' \
   -d '{"email": "you@example.com", "password": "..."}' | jq -r .access_token)
@@ -92,7 +94,7 @@ docker compose --profile app up -d --build
 |---|---|
 | `.env` (from `.env.example`) | Service addresses and secrets. `MINERU_API_TOKEN` is optional: without it Resumes go through MinerU's token-free API (rate-limited, files ≤ 10 MB / 20 pages). `BGE_M3_DEVICE` empty = auto (mps > cuda > cpu). `LOG_LEVEL` (default INFO) sets the level for our code; third-party libraries stay at WARNING. |
 | `config/retrieval.yaml` | Per-Intent hybrid weights (`dense` / `sparse`), result count `k`, the Target Role pool size, and the answer step's `batch_size` / `task_limit`. Change a tuned value only with new evidence in `eval/RESULTS.md`. |
-| `config/watched_searches.yaml` | The Watched Searches a Fetch Run goes over (search term, location, job boards; grouped by role family in comments), the daily quota, the per-board caps and the pause between Watched Searches. Validated at startup: an invalid file stops the app. |
+| `config/watched_searches.yaml` | The Watched Searches Fetch Runs go over (search term, location, job boards; grouped by role family in comments), the daily quota, the per-board caps, the pause between two Watched Searches on one board, and per board the refresh interval, the most Watched Searches per Fetch Run and the pause after a block. Validated at startup: an invalid file stops the app. |
 
 **Logging.** Each line logged while handling a request carries that request's id, which is also returned as the `X-Request-ID` response header. `grep` for the id to follow one chat, Resume upload or Job fetch from start to finish. Unexpected exceptions are logged with their traceback. Expected outcomes are not logged as errors: a wrong password or an invalid token is simply answered with 401. `LOG_LEVEL=DEBUG` also logs user messages and Task Search Queries in full (INFO truncates them), plus the retrieved Job Postings and market statistics. The log never holds LLM prompts or responses. To see those, turn on LangSmith tracing in `.env` (see `.env.example`) with `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY=<key>`. Every LangChain/LangGraph call is then traced with its full prompt, response and token counts.
 
@@ -112,8 +114,8 @@ Most endpoints need an Identity: `Authorization: Bearer <token>` (registered use
 | `/chat/sessions` | DELETE | Delete all sessions for the current Identity |
 | `/chat/{session_id}/history` | GET | Session history |
 | `/chat/{session_id}` | DELETE | Delete one session |
-| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape every Watched Search in `config/watched_searches.yaml` on its job boards with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
-| `/jobs/boards` | GET | Per job board, the start of its last successful Fetch Run (`last_success`, null if never) and whether that is more than 48 h ago (`stale`), plus whether a Fetch Run is in progress (`in_progress`) |
+| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape the Watched Searches in `config/watched_searches.yaml` that waited longest on each job board (at most 2 LinkedIn, 4 Indeed; none on a paused board) with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
+| `/jobs/boards` | GET | Per job board, the start of its last successful Fetch Run (`last_success`, null if never) and whether that is more than 24 h ago (`stale`), plus whether a Fetch Run is in progress (`in_progress`) |
 | `/jobs` | GET | List Job Postings (paginated, filterable) |
 | `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |
 | `/resume/status` | GET | Latest upload status and the Active Resume chat is using |

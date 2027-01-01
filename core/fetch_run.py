@@ -1,70 +1,84 @@
-"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35, #37, #40).
+"""Fetch Run: one small, frequent step of fetching, over the few Watched Search × job board pairs that are due
+(#28, #31, #35, #37, #40, #41; ADR 0006).
 
-`FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
-and returns whether it ran and, if so, each Watched Search × job board outcome. A Fetch Run is due 24 h
-after the last one *started* (`FetchRunStore.last_start`), even a failed or cut-short one, so restarting
-the app (e.g. `--reload`) does not hit the job boards again and a failing board is requested at most once
-a day (#32). `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run
-is in flight.
+`FetchRunner` has two ways in. `run_if_due(now, trigger)` runs a Fetch Run over the pairs due at `now` and
+returns each pair's outcome, or status `not_due` when none is (no Fetch Run is recorded, nothing is indexed).
+`start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run is in flight.
+
+Which pairs a Fetch Run fetches (#41), all derived from the Fetch Run records (`FetchRunStore.pair_histories`,
+`last_blocks`), so a restart changes nothing:
+- a pair is **due** its board's refresh interval (`refresh_interval`, 12 h) after it was last *tried*, the
+  start of the latest Fetch Run that fetched it, whether or not that fetch succeeded. A pair never tried is
+  due at once;
+- per job board, the due pairs that waited longest (last tried earliest, never tried first, then config
+  order) are taken, at most that board's `pairs_per_fetch_run` (2 LinkedIn, 4 Indeed). The first Fetch
+  Runs after deploy therefore drain the 14 never-succeeded LinkedIn pairs 2 at a time;
+- a **board pause**: a pair on a board with a `block_pause` (LinkedIn, 2 h) whose error carries HTTP 429 is
+  recorded `blocked`, ends that board's turn in its Fetch Run (the pair fails; its rows are saved), and no
+  pair on that board is fetched until the pause has passed since the start of that Fetch Run. Other boards
+  are unaffected. Nothing is retried within a Fetch Run.
+Due-ness and pauses are compared with `TICK_SLACK` to spare, so a tick a few seconds early (MySQL keeps whole
+seconds) does not put a pair off by a whole `SCHEDULE_INTERVAL`.
+
+What each pair asks for:
+- its **look-back** (JobSpy's `hours_old`) runs back to its **Covered-Up-To** point plus `LOOK_BACK_BUFFER`
+  (12 h) for Job Postings published while that fetch ran, at most the Expired Job Posting window
+  (`EXPIRY_DAYS`, 30 days), which is also the look-back of a pair never covered. There is no minimum;
+- it requests `daily_quota × look-back days`, at least `MIN_REQUESTED` (one search page) and at most the
+  board cap; after a fetch **truncated** below the board cap it asks for `ASK_MORE` (100) more than that
+  fetch did, still at most the cap.
+Both boards order by relevance, not date (#39), so a fetch that returns fewer Job Postings than requested has
+returned all of its look-back, and one returning as many (truncated) may have missed some anywhere in it. A
+pair's Covered-Up-To moves to the start of its Fetch Run when it succeeds and was not truncated, or was
+truncated while already requesting the board cap: that fetch is recorded `truncated_at_board_cap` and its
+least relevant Job Postings are lost (#44). Each pair outcome records `truncated`, `truncated_at_board_cap`,
+`moved_covered_up_to` and `blocked`; the store derives Covered-Up-To from `moved_covered_up_to` alone.
 
 `board_statuses(now)` is what the jobs page shows (#36, `GET /jobs/boards`): for each job board the Watched
-Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it
-(from the Fetch Run records), and whether that is more than `STALE_AFTER` (48 h) before `now`. A board that
-never succeeded is stale too. Silent staleness, such as a board that blocks every request, becomes visible.
+Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it,
+and whether that is more than `STALE_AFTER` (24 h) before `now`. A board that never succeeded is stale too.
 
 `run_on_schedule(runner)` is the caller behind scheduled Fetch Runs: the FastAPI lifespan runs it as a
-background task that calls `run_if_due` right away and then on the hour after that, until it is cancelled
-on shutdown. Whether a Fetch Run is due is left to `run_if_due`; the loop only keeps time and logs a call
-that raises, so the next tick still comes.
+background task that calls `run_if_due` right away and then every `SCHEDULE_INTERVAL` (30 min), until it is
+cancelled on shutdown. It only keeps time and logs a call that raises, so the next tick still comes. A sleeping
+machine fetches nothing; the look-back from Covered-Up-To closes the gap when it wakes.
 
 A Fetch Run:
-- runs the Watched Searches one after another, with a random pause drawn from the configured range
-  between two of them, and the boards of one Watched Search in parallel (one JobSpy call per board);
+- fetches its boards in parallel and the pairs of one board one after another, with a random pause drawn
+  from `pause_seconds` between two of them;
 - scrapes LinkedIn with the paced LinkedIn scrape (`core/linkedin_scrape.py`, #40), other boards with
   JobSpy's `scrape_jobs` (`JobBoardScrape`). A LinkedIn pair is sent the job_urls of the LinkedIn Job
   Postings already saved with a Job Description, read from MySQL just before it is scraped, whose detail
   pages it skips, and the configured pause before each other detail page. A lookup that raises fails only
   that pair, like a scrape that raises;
-- gives each Watched Search × job board its own look-back, sent as JobSpy's `hours_old`: back to the
-  start of the last Fetch Run in which that pair succeeded, plus a 24 h buffer for Job Postings published
-  while that Fetch Run was in progress, clamped to at least 48 h (a daily Fetch Run tolerates a missed
-  day) and at most the Expired Job Posting window (`EXPIRY_DAYS`), since asking further back would only
-  fetch Expired Job Postings. A pair that never succeeded looks back the whole window. Last successes
-  come from the Fetch Run records (`FetchRunStore.last_successes`), so a board failing never leaves a
-  permanent gap while its sibling boards succeed;
-- asks each pair for `results_wanted = min(board cap, daily quota × look-back days)`, so a catch-up after
-  a long gap asks for more than a normal day without enough requests to get a board throttled;
 - judges a pair succeeded only when its board is absent from JobSpy's `attrs["errors"]` and returned at
   least one Job Posting. JobSpy does not raise when a board blocks it (a LinkedIn 429 comes back as an
-  error and zero or partial rows), so a blocked board is never mistaken for a quiet day. A scrape that
-  raises fails only its own pair. Rows from a failed pair are saved anyway. Nothing is retried within
-  the Fetch Run: the next one's look-back covers the gap;
+  error and zero or partial rows), so a blocked board is never mistaken for a quiet day. Rows from a failed
+  pair are saved anyway;
 - contains a save or record error (the upsert or `FetchRunStore.record_pair` raising, e.g. a MySQL
-  outage) to its own pair too (#37): a save error records the pair as failed with "save failed: …" and
-  no new or changed Job Postings; a pair whose recording raises is reported failed with "record
-  failed: …" in the result and the logs, since the next Fetch Run cannot count an unrecorded success.
-  The rest of the Fetch Run, indexing and Expired removal included, carries on, and an indexing or
-  Expired removal error is logged without stopping the other step or the summary line. `fetch_runs` gets no
-  error marker: the failed pairs carry the error, and `board_statuses` turns stale when saves keep
-  failing;
+  outage) to its own pair (#37): a save error records the pair as failed with "save failed: …" and no new
+  or changed Job Postings; a pair whose recording raises is reported failed with "record failed: …" in the
+  result and the logs (it was not recorded, so it counts as never tried and is due again next tick). The
+  rest of the Fetch Run, indexing and Expired removal included, carries on, and an indexing or Expired
+  removal error is logged without stopping the other step or the summary line;
 - saves each pair's Job Postings through the shared upsert (`core/job_posting_store.py`) as soon as that
-  pair's scrape is done, without waiting for its sibling boards, and records its outcome straight away,
-  so a Fetch Run cut short keeps the successes of the pairs already done; then, once per Fetch Run,
-  indexes the pending Job Postings and removes Expired Job Postings from Milvus;
-- logs, under one id (the caller's request id, or a fresh one for a scheduled Fetch Run), a start line,
-  one INFO line per pair, a WARNING per failed pair with the board's error, and one summary line that
-  also counts JobSpy's `attrs["warnings"]` (unreadable LinkedIn job pages).
+  pair's scrape is done and records its outcome straight away, so a Fetch Run cut short keeps the pairs
+  already done; then indexes the pending Job Postings and removes Expired Job Postings from Milvus, at the
+  end of every Fetch Run (one runs at a time, so no lock is needed);
+- logs, under one id (the caller's request id, or a fresh one for a scheduled Fetch Run), a start line naming
+  how many pairs per board it takes, a line per paused board, one INFO line per pair, a WARNING per failed
+  pair with the board's error, and one summary line that also counts JobSpy's `attrs["warnings"]`.
 
-`FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background, due or not, and
-returns at once; one that raises is logged with its traceback under the caller's id. `in_progress` turns
-False only once a Fetch Run is over (#38): each way in releases its claim last, in a `finally`, so a caller
-waiting on it finds a manual Fetch Run's failure already logged, and a cancelled Fetch Run releases it too.
-Who may call it is decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
+`FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background and returns at once; one
+that raises is logged with its traceback under the caller's id. It takes the pairs that waited longest, due or
+not, under the same per-board caps and board pauses, so it never fetches every pair at once. `in_progress`
+turns False only once a Fetch Run is over (#38): each way in releases its claim last, in a `finally`, so a
+caller waiting on it finds a manual Fetch Run's failure already logged, and a cancelled Fetch Run releases it
+too. Who may call it is decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
 
 Only one Fetch Run is in flight per process: a call while one runs is refused at once (`run_if_due`
-returns status `in_progress`, `start` returns False), never queued. A Fetch Run is claimed before either
-call yields, so a second call straight after is refused too. One uvicorn worker is assumed, as
-everywhere else.
+returns status `in_progress`, `start` returns False), never queued. A call claims the Fetch Run before it
+yields, so a second call straight after is refused too. One uvicorn worker is assumed, as everywhere else.
 
 Every collaborator is injected (scrape, record store, upsert and its session factory, the known LinkedIn
 Job Postings lookup, indexer, embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
@@ -96,24 +110,24 @@ logger = logging.getLogger(__name__)
 Trigger = Literal["scheduled", "manual"]
 PairKey = tuple[str, str, str]  # (search term, location, job board)
 
-# The longest look-back, and that of a pair that never succeeded: the Expired Job Posting window.
+# The longest look-back, and that of a pair never covered: the Expired Job Posting window.
 MAX_LOOK_BACK = timedelta(days=EXPIRY_DAYS)
-MIN_LOOK_BACK = timedelta(hours=48)
-LOOK_BACK_BUFFER = timedelta(hours=24)
-# A Fetch Run is due this long after the last one started, even a failed one; `run_on_schedule` asks
-# whether one is due this often.
-DUE_AFTER = timedelta(hours=24)
-SCHEDULE_INTERVAL = timedelta(hours=1)
+LOOK_BACK_BUFFER = timedelta(hours=12)
+MIN_REQUESTED = 10  # one search page
+ASK_MORE = 100  # added to what a fetch truncated below the board cap requested, for that pair's next fetch
+BLOCKED = "429"  # in a board's error: the board blocked us (JobSpy: "response status code 429 (blocked: …)")
+SCHEDULE_INTERVAL = timedelta(minutes=30)
+TICK_SLACK = timedelta(minutes=1)
 # A job board whose last success is older than this is shown with a warning on the jobs page.
-STALE_AFTER = timedelta(hours=48)
+STALE_AFTER = timedelta(hours=24)
 
 
-def look_back_hours(now: datetime, last_success: datetime | None) -> int:
-    """`clamp(now − last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK, MAX_LOOK_BACK)` in whole hours
-    (rounded up), or `MAX_LOOK_BACK` when the pair never succeeded."""
-    if last_success is None:
+def look_back_hours(now: datetime, covered_up_to: datetime | None) -> int:
+    """`min(now − covered_up_to + LOOK_BACK_BUFFER, MAX_LOOK_BACK)` in whole hours (rounded up), or
+    `MAX_LOOK_BACK` when the pair was never covered."""
+    if covered_up_to is None:
         return int(MAX_LOOK_BACK / timedelta(hours=1))
-    look_back = min(max(now - last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK), MAX_LOOK_BACK)
+    look_back = min(now - covered_up_to + LOOK_BACK_BUFFER, MAX_LOOK_BACK)
     return math.ceil(look_back / timedelta(hours=1))
 
 
@@ -148,6 +162,18 @@ class PairOutcome:
     changed: int
     error: str | None
     succeeded: bool
+    truncated: bool = False  # succeeded and returned as many Job Postings as it requested
+    truncated_at_board_cap: bool = False  # truncated while requesting the board cap: moved Covered-Up-To anyway
+    moved_covered_up_to: bool = False  # Covered-Up-To moved to the start of this Fetch Run
+    blocked: bool = False  # the board answered 429
+
+
+@dataclass(frozen=True)
+class PairHistory:
+    """What the Fetch Run records say about one pair."""
+    last_tried: datetime  # the start of the latest Fetch Run that fetched it, whatever the outcome
+    covered_up_to: datetime | None  # the start of the latest Fetch Run in which it moved Covered-Up-To
+    latest: PairOutcome  # the outcome of that latest fetch
 
 
 @dataclass(frozen=True)
@@ -181,8 +207,12 @@ class FetchRunStore(Protocol):
         """For each pair that ever succeeded, the start of the latest Fetch Run in which it did."""
         ...
 
-    async def last_start(self) -> datetime | None:
-        """The start of the latest Fetch Run, whatever its outcome; None before the first."""
+    async def pair_histories(self) -> dict[PairKey, PairHistory]:
+        """For each pair ever recorded, when it was last tried, its Covered-Up-To and its latest outcome."""
+        ...
+
+    async def last_blocks(self) -> dict[str, datetime]:
+        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked."""
         ...
 
 
@@ -192,6 +222,13 @@ class _Scraped:
     error: str | None
     warnings: int
     raised: bool = False
+
+
+@dataclass(frozen=True)
+class _Pick:
+    """One pair a Fetch Run fetches, with its history (None: never tried)."""
+    search: WatchedSearch
+    history: PairHistory | None
 
 
 class FetchRunner:
@@ -211,80 +248,98 @@ class FetchRunner:
         return self._in_progress
 
     async def run_if_due(self, now: datetime, trigger: Trigger = "scheduled") -> FetchRunResult:
-        """Run a Fetch Run if one is due at `now`, unless one is in progress."""
-        if self._in_progress:
-            return self._refused()
-        last_start = await self._store.last_start()
-        if last_start is not None and now - last_start < DUE_AFTER:
-            logger.debug("Fetch Run not due: the last one started at %s", last_start.isoformat(timespec="minutes"))
-            return FetchRunResult("not_due")
-        # claimed with no await since the due check, so it holds for the Fetch Run about to start
+        """Run a Fetch Run over the pairs due at `now`, unless none is or one is in progress."""
         if not self._claim():
             return FetchRunResult("in_progress")
         try:
-            return FetchRunResult("ran", await self._run_under_one_id(now, trigger))
+            outcomes = await self._run_under_one_id(now, trigger, due_only=True)
+            return FetchRunResult("not_due") if outcomes is None else FetchRunResult("ran", outcomes)
         finally:
             self._in_progress = False
 
     async def board_statuses(self, now: datetime) -> list[BoardStatus]:
         """For each job board the Watched Searches name, its last success and whether it is stale at `now`."""
-        boards = dict.fromkeys(b for search in self._config.watched_searches for b in search.boards)
         last_success_by_board: dict[str, datetime] = {}
         for (_, _, board), started_at in (await self._store.last_successes()).items():
             last_success_by_board[board] = max(last_success_by_board.get(board, started_at), started_at)
         return [BoardStatus(board, last := last_success_by_board.get(board),
-                            stale=last is None or now - last > STALE_AFTER) for board in boards]
+                            stale=last is None or now - last > STALE_AFTER) for board in self._boards()]
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
-        """Start a Fetch Run in the background, due or not; False when one is in progress."""
+        """Start a Fetch Run over the longest-waiting pairs, due or not, in the background; False when one is
+        in progress."""
         if not self._claim():
             return False
         self._background = asyncio.create_task(self._run_in_background(now, trigger))
         return True
 
+    def _boards(self) -> list[str]:
+        return list(dict.fromkeys(b for search in self._config.watched_searches for b in search.boards))
+
     def _claim(self) -> bool:
         if self._in_progress:
-            self._refused()
+            logger.info("Fetch Run refused: one is in progress")
             return False
         self._in_progress = True
         return True
 
-    @staticmethod
-    def _refused() -> FetchRunResult:
-        logger.info("Fetch Run refused: one is in progress")
-        return FetchRunResult("in_progress")
-
     async def _run_in_background(self, now: datetime, trigger: Trigger) -> None:
         try:
-            await self._run_under_one_id(now, trigger)
+            await self._run_under_one_id(now, trigger, due_only=False)
         except Exception:
             logger.exception("Fetch Run failed")
         finally:
             self._in_progress = False  # last: once it reads False, the failure is in the log (#38)
 
-    async def _run_under_one_id(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...]:
+    async def _run_under_one_id(self, now: datetime, trigger: Trigger, due_only: bool
+                                ) -> tuple[PairOutcome, ...] | None:
         # a scheduled Fetch Run has no request: give its log lines an id of their own
         current = request_id_var.get()
         token = request_id_var.set(current if current != "-" else uuid.uuid4().hex[:6])
         try:
-            return await self._run(now, trigger)
+            return await self._run(now, trigger, due_only)
         finally:
             request_id_var.reset(token)
 
-    async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...]:
+    def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], blocks: dict[str, datetime],
+              due_only: bool) -> dict[str, list[_Pick]]:
+        """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the
+        longest-waiting (due ones only when `due_only`), at most the board's `pairs_per_fetch_run`."""
+        picks: dict[str, list[_Pick]] = {}
+        for board in self._boards():
+            pause = self._config.block_pause.get(board)
+            if pause is not None and board in blocks and now + TICK_SLACK < blocks[board] + pause:
+                logger.info("%s paused until %s: blocked in the Fetch Run of %s", board,
+                            (blocks[board] + pause).isoformat(timespec="minutes"),
+                            blocks[board].isoformat(timespec="minutes"))
+                continue
+            interval = self._config.refresh_interval[board]
+            candidates = [_Pick(s, histories.get((s.search_term, s.location, board)))
+                          for s in self._config.watched_searches if board in s.boards]
+            if due_only:
+                candidates = [c for c in candidates
+                              if c.history is None or now + TICK_SLACK >= c.history.last_tried + interval]
+            # stable: equal waits keep config order
+            candidates.sort(key=lambda c: c.history.last_tried if c.history else datetime.min)
+            if taken := candidates[:self._config.pairs_per_fetch_run[board]]:
+                picks[board] = taken
+        return picks
+
+    async def _run(self, now: datetime, trigger: Trigger, due_only: bool) -> tuple[PairOutcome, ...] | None:
         started = time.perf_counter()
-        searches = self._config.watched_searches
-        logger.info("Fetch Run started: trigger=%s, %d Watched Searches", trigger, len(searches))
-        last_successes = await self._store.last_successes()  # read before this Fetch Run records any
+        picks = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks(), due_only)
+        if due_only and not picks:
+            logger.debug("Fetch Run not due: no Watched Search is due on any job board")
+            return None
+        logger.info("Fetch Run started: trigger=%s, %d pairs (%s)", trigger, sum(map(len, picks.values())),
+                    ", ".join(f"{board} {len(p)}" for board, p in picks.items()) or "none")
         run_id = await self._store.start(now, trigger)
         outcomes: list[PairOutcome] = []
         warnings = 0
         try:
-            for i, search in enumerate(searches):
-                if i:
-                    await self._pause(random.uniform(*self._config.pause_seconds))
-                for outcome, pair_warnings in await self._fetch_watched_search(run_id, search, now,
-                                                                               last_successes):
+            for board_outcomes in await asyncio.gather(*(self._fetch_board(run_id, board, board_picks, now)
+                                                         for board, board_picks in picks.items())):
+                for outcome, pair_warnings in board_outcomes:
                     outcomes.append(outcome)
                     warnings += pair_warnings
             report, expired = await index_and_expire(self._embedder, self._milvus, self._index)
@@ -300,18 +355,33 @@ class FetchRunner:
                     report.failed, expired, warnings)
         return tuple(outcomes)
 
-    async def _fetch_watched_search(self, run_id: int, search: WatchedSearch, now: datetime,
-                                    last_successes: dict[PairKey, datetime]) -> list[tuple[PairOutcome, int]]:
-        """Fetch the boards of one Watched Search in parallel; each pair is saved and recorded on its own."""
-        return list(await asyncio.gather(*(
-            self._fetch_pair(run_id, search, board,
-                             look_back_hours(now, last_successes.get((search.search_term, search.location, board))))
-            for board in search.boards)))
+    async def _fetch_board(self, run_id: int, board: str, picks: list[_Pick], now: datetime
+                           ) -> list[tuple[PairOutcome, int]]:
+        """Fetch one board's pairs one after another, until one is blocked on a board that pauses."""
+        done = []
+        for i, pick in enumerate(picks):
+            if i:
+                await self._pause(random.uniform(*self._config.pause_seconds))
+            outcome, warnings = await self._fetch_pair(run_id, pick, board, now)
+            done.append((outcome, warnings))
+            if outcome.blocked and board in self._config.block_pause:
+                logger.warning("%s blocked: paused for %s, %d pairs left for later", board,
+                               self._config.block_pause[board], len(picks) - i - 1)
+                break
+        return done
 
-    async def _fetch_pair(self, run_id: int, search: WatchedSearch, board: str, look_back: int
-                          ) -> tuple[PairOutcome, int]:
+    def _requested(self, board: str, look_back: int, latest: PairOutcome | None) -> int:
+        cap = self._config.board_caps[board]
+        wanted = self._config.daily_quota * look_back // 24
+        if latest is not None and latest.truncated and not latest.truncated_at_board_cap:
+            wanted = max(wanted, latest.requested + ASK_MORE)
+        return min(cap, max(MIN_REQUESTED, wanted))
+
+    async def _fetch_pair(self, run_id: int, pick: _Pick, board: str, now: datetime) -> tuple[PairOutcome, int]:
         """Scrape, save, judge and record one Watched Search × job board as soon as it is done."""
-        wanted = min(self._config.board_caps[board], self._config.daily_quota * look_back // 24)
+        search, history = pick.search, pick.history
+        look_back = look_back_hours(now, history.covered_up_to if history else None)
+        wanted = self._requested(board, look_back, history.latest if history else None)
         pair = await self._scrape_pair(search, board, look_back, wanted)
         error = pair.error
         try:
@@ -320,14 +390,20 @@ class FetchRunner:
         except Exception as e:
             saved = UpsertCounts()
             error = _with_error(error, "save failed: ", e)
+        succeeded = error is None and len(pair.rows) >= 1
+        truncated = succeeded and len(pair.rows) >= wanted
+        at_cap = truncated and wanted >= self._config.board_caps[board]
         outcome = PairOutcome(search.search_term, search.location, board, look_back, wanted,
-                              len(pair.rows), saved.new, saved.changed, error,
-                              succeeded=error is None and len(pair.rows) >= 1)
+                              len(pair.rows), saved.new, saved.changed, error, succeeded,
+                              truncated=truncated, truncated_at_board_cap=at_cap,
+                              moved_covered_up_to=succeeded and (not truncated or at_cap),
+                              blocked=BLOCKED in (pair.error or ""))
         try:
             await self._store.record_pair(run_id, outcome)
         except Exception as e:
-            # not recorded, so the next Fetch Run cannot count it as a success: report it as failed
-            outcome = replace(outcome, succeeded=False, error=_with_error(outcome.error, "record failed: ", e))
+            # not recorded, so no later Fetch Run can count it: report it as failed
+            outcome = replace(outcome, succeeded=False, moved_covered_up_to=False,
+                              error=_with_error(outcome.error, "record failed: ", e))
         self._log_pair(outcome, pair.raised)
         return outcome, pair.warnings
 
@@ -356,8 +432,10 @@ class FetchRunner:
     @staticmethod
     def _log_pair(o: PairOutcome, raised: bool) -> None:
         pair = f"Watched Search {truncate(o.search_term)!r} in {truncate(o.location)!r} on {o.board}"
-        logger.info("%s: look-back %dh, requested %d, returned %d, %d new, %d changed", pair,
-                    o.look_back_hours, o.requested, o.returned, o.new, o.changed)
+        truncation = ", truncated at the board cap" if o.truncated_at_board_cap \
+            else ", truncated" if o.truncated else ""
+        logger.info("%s: look-back %dh, requested %d, returned %d, %d new, %d changed%s", pair,
+                    o.look_back_hours, o.requested, o.returned, o.new, o.changed, truncation)
         if o.succeeded:
             return
         if o.error is None:
@@ -369,8 +447,8 @@ class FetchRunner:
 
 
 async def run_on_schedule(runner: FetchRunner, interval: timedelta = SCHEDULE_INTERVAL) -> None:
-    """Ask `runner` for a scheduled Fetch Run now and then every `interval`, until cancelled (#32). The time
-    a Fetch Run takes counts towards the interval, so the daily start does not drift later each day."""
+    """Ask `runner` for a scheduled Fetch Run now and then every `interval`, until cancelled (#32, #41). The
+    time a Fetch Run takes counts towards the interval, so the ticks do not drift later."""
     while True:
         started = time.monotonic()
         try:

@@ -222,7 +222,7 @@ def test_a_manual_fetch_run_logs_each_stage_in_order_under_its_request_id(log_ou
         return next(i for i, l in enumerate(lines) if re.search(pattern, l))
 
     stages = [
-        at(r"Fetch Run started: trigger=manual, 1 Watched Searches$"),
+        at(r"Fetch Run started: trigger=manual, 1 pairs \(linkedin 1\)$"),
         at(r"Watched Search 'backend engineer' in 'Toronto' on linkedin: look-back 720h, requested 100, "
            r"returned 1, 1 new, 0 changed$"),
         at(r"Batch 1: 3 pending Job Postings; extraction rule=2 llm=1; 3 embedded and upserted, "

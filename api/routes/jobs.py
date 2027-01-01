@@ -16,8 +16,9 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 @router.post("/fetch", status_code=202, response_model=FetchRunStarted, dependencies=[Depends(require_admin)])
 async def fetch_jobs(http_request: Request):
-    """Start a manual Fetch Run over the Watched Searches (`config/watched_searches.yaml`) in the background.
-    Takes no body. Admin only, 403 otherwise (#33). 409 while a Fetch Run is in progress: the trigger is
+    """Start a manual Fetch Run in the background: the Watched Searches (`config/watched_searches.yaml`) that
+    waited longest on each job board, due or not, under the per-Fetch-Run caps and board pauses (#41). Takes no
+    body. Admin only, 403 otherwise (#33). 409 while a Fetch Run is in progress: the trigger is
     refused, not queued (#34)."""
     if not http_request.app.state.fetch_runner.start(datetime.now(), trigger="manual"):
         raise HTTPException(status_code=409, detail="Fetch Run in progress")
@@ -26,7 +27,7 @@ async def fetch_jobs(http_request: Request):
 
 @router.get("/boards", response_model=BoardStatusResponse, dependencies=[Depends(get_identity)])
 async def board_statuses(http_request: Request):
-    """For each job board, when it last succeeded and whether that is more than 48 h ago, plus whether a
+    """For each job board, when it last succeeded and whether that is more than 24 h ago, plus whether a
     Fetch Run is in progress (#36). Open to any Identity; the jobs page shows it."""
     runner = http_request.app.state.fetch_runner
     statuses = await runner.board_statuses(datetime.now())

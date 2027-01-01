@@ -52,7 +52,7 @@ async def lifespan(app: FastAPI):
     # one per process: it holds the single in-flight Fetch Run, scheduled or manual (POST /jobs/fetch)
     app.state.fetch_runner = FetchRunner(app.state.watched_search_config, MySqlFetchRunStore(),
                                          app.state.embedder, milvus)
-    # a Fetch Run starts by itself once a day while the app runs (#32)
+    # every 30 min a Fetch Run fetches the Watched Searches that are due, while the app runs (#32, #41)
     scheduler = asyncio.create_task(run_on_schedule(app.state.fetch_runner))
 
     yield

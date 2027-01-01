@@ -1,6 +1,6 @@
-"""Pins the job board status (#36): `GET /jobs/boards`, open to any Identity, returns for each job board the
+"""Pins the job board status (#36, #41): `GET /jobs/boards`, open to any Identity, returns for each job board the
 Watched Searches name the start of its last successful Fetch Run, taken from the Fetch Run records, and whether
-that is more than 48 hours ago (a board that never succeeded is stale too), plus whether a Fetch Run is in
+that is more than 24 hours ago (a board that never succeeded is stale too), plus whether a Fetch Run is in
 progress. The jobs page reads it to show a "last updated" line per board.
 
 Drives the real app through TestClient without its lifespan, as an anonymous Identity, with the app's Fetch
@@ -107,11 +107,11 @@ def test_each_board_shows_the_start_of_its_latest_fetch_run_in_which_any_watched
     assert response.json()["in_progress"] is False
 
 
-def test_a_board_whose_last_success_is_more_than_48_hours_ago_is_stale(boards_app):
+def test_a_board_whose_last_success_is_more_than_24_hours_ago_is_stale(boards_app):
     client, _, store = boards_app()
     now = datetime.now()
-    asyncio.run(_record(store, now - timedelta(hours=49), [_pair("software engineer", "linkedin", True)]))
-    asyncio.run(_record(store, now - timedelta(hours=47), [_pair("software engineer", "indeed", True)]))
+    asyncio.run(_record(store, now - timedelta(hours=25), [_pair("software engineer", "linkedin", True)]))
+    asyncio.run(_record(store, now - timedelta(hours=23), [_pair("software engineer", "indeed", True)]))
 
     boards = _boards(client.get("/jobs/boards"))
 

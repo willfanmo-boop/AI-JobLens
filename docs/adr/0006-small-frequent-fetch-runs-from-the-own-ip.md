@@ -1,0 +1,22 @@
+# Small, frequent Fetch Runs from the user's own IP, with no proxies
+
+The only daily Fetch Run so far (2026-12-29) had every one of its 14 LinkedIn Watched Search × job board pairs blocked with HTTP 429. It made about 1,500 requests from one IP in 24 minutes (#39). A pair that never succeeded kept a 30-day look-back and asked for the board cap every day, so it stayed blocked. So a Fetch Run is now one small, frequent step (GLOSSARY.md). Every 30 minutes the app fetches the few Watched Searches that are **due** on each job board, then indexes what they returned and removes Expired Job Postings. A pair is due a per-board refresh interval (12 h) after it was last *tried*, whether or not it succeeded. Each Fetch Run takes the due pairs that waited longest, at most 2 on LinkedIn and 4 on Indeed. A LinkedIn 429 ends LinkedIn's turn and pauses every LinkedIn pair for 2 hours; Indeed is unaffected. Each pair looks back to its own **Covered-Up-To** point plus a 12 h buffer, at most 30 days. It requests `daily_quota × look-back days`, at least one search page (10) and at most the board cap. Both boards order results by relevance and ignore a date sort. A fetch that returns fewer Job Postings than it asked for has therefore returned all of its look-back, and only then does Covered-Up-To move on. After a truncated fetch, the next one asks for 100 more. A fetch truncated while already requesting the board cap moves Covered-Up-To anyway and is recorded as truncated at the board cap: its least relevant Job Postings are lost (#44). Due-ness, Covered-Up-To and the pause are all derived from the Fetch Run records (`fetch_run_pairs`), so a restart changes nothing. The app runs on the user's own machine, in the app process, from a residential IP. A sleeping machine fetches nothing, and the look-back from Covered-Up-To closes the gap when it wakes.
+
+## Considered Options
+
+- **One Fetch Run covers every Watched Search, daily** (the design from #31/#32): superseded. It concentrates every request into one burst, which is what LinkedIn blocks, and a blocked board only gets another go a day later.
+- **Per-board lanes inside one daily Fetch Run, each indexing under a lock**: superseded by small frequent Fetch Runs. Only one Fetch Run is in flight, so indexing needs no lock.
+- **A 48 h minimum look-back and a 24 h buffer from the last success**: superseded. They existed so that a daily Fetch Run could tolerate a missed day. With a look-back from Covered-Up-To, a missed tick costs nothing, and a minimum would only ask for more than the gap holds.
+- **Back-off and retry within a Fetch Run**: rejected. Retrying into a 429 prolongs the block. The next due Fetch Run after the pause is the retry.
+- **A free proxy pool** (jhao104/proxy_pool): rejected for now. Its public datacenter proxies are already blocked by LinkedIn, it validates against no LinkedIn URL, and it needs Redis and two daemons. JobSpy does not retry a failed proxy either, so one dead proxy on a search page ends the pair. The proxy-source seam in `core/linkedin_scrape.py` (#40) keeps this possible later.
+- **GitHub Actions or a VPS**: rejected. Datacenter IPs are the ones LinkedIn blocks hardest, and MySQL, Milvus and BGE-M3 are local.
+- **One Milvus collection per job board**: rejected. It would not fix the pending-row race (that is in MySQL), and it doubles the work for retrieval, Market Analysis, expiry and evaluation. The job board stays the `source` attribute.
+
+## Consequences
+
+- No single Fetch Run covers every Watched Search. With 14 Watched Searches on each board, LinkedIn needs 7 Fetch Runs (3.5 h) to get through them all, and Indeed 4. After deploy, the 14 never-succeeded LinkedIn pairs drain 2 at a time.
+- The jobs page's staleness threshold (`STALE_AFTER`) drops from 48 h to 24 h, since each pair is refreshed every 12 h.
+- A manual Fetch Run (`POST /jobs/fetch`) takes the longest-waiting pairs, due or not, under the same caps and pause. It never fetches every pair at once.
+- `fetch_run_pairs` records `truncated`, `truncated_at_board_cap`, `moved_covered_up_to` and `blocked`. A database from before needs `scripts/migrate_covered_up_to.py`.
+- A Watched Search whose look-back holds more Job Postings than the board cap loses some on every fetch. That shows up as fetches truncated at the board cap, and narrowing such Watched Searches is #44.
+- A blocked LinkedIn detail page still only warns and does not pause LinkedIn. Filling in missing Job Descriptions, and pausing on a 429 there, is #42.

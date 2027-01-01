@@ -13,6 +13,7 @@ import pandas as pd
 from langchain_core.messages import AIMessage, HumanMessage
 
 from core.embedding import Embedding
+from core.fetch_run import PairHistory
 from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.retrieval_config import load_retrieval_config
@@ -231,14 +232,29 @@ class InMemoryFetchRunStore:
                 last[key] = max(last.get(key, started), started)
         return last
 
-    async def last_start(self):
-        return max((run["started_at"] for run in self.runs.values()), default=None)
+    async def pair_histories(self):
+        histories = {}
+        for run_id, o in self.pairs:  # in the order recorded, so the last one seen is the latest
+            key, started = (o.search_term, o.location, o.board), self.runs[run_id]["started_at"]
+            covered = histories[key].covered_up_to if key in histories else None
+            if o.moved_covered_up_to:
+                covered = max(covered or started, started)
+            histories[key] = PairHistory(last_tried=started, covered_up_to=covered, latest=o)
+        return histories
+
+    async def last_blocks(self):
+        last = {}
+        for run_id, o in self.pairs:
+            if o.blocked:
+                started = self.runs[run_id]["started_at"]
+                last[o.board] = max(last.get(o.board, started), started)
+        return last
 
 
 class FetchRunStoreDown(InMemoryFetchRunStore):
     """The Fetch Run record store in a MySQL outage: a Fetch Run raises before any pair runs."""
 
-    async def last_successes(self):
+    async def pair_histories(self):
         raise RuntimeError("MySQL went away")
 
 

@@ -119,8 +119,8 @@ class Resume(Base):
 
 
 class FetchRun(Base):
-    """One Fetch Run (#31). "Last attempt" and "last success" are derived from these rows and their
-    pairs, never stored separately."""
+    """One Fetch Run (#31). When a pair was last tried, last succeeded, its Covered-Up-To and each job
+    board's last block are derived from these rows and their pairs, never stored separately (#41)."""
     __tablename__ = "fetch_runs"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
@@ -143,5 +143,10 @@ class FetchRunPair(Base):
     changed: Mapped[int] = mapped_column(Integer, nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # #41, added by scripts/migrate_covered_up_to.py on a database made before it
+    truncated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    truncated_at_board_cap: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    moved_covered_up_to: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    blocked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
     __table_args__ = (Index("ix_fetch_run_pairs_pair", "search_term", "location", "board", "succeeded"),)

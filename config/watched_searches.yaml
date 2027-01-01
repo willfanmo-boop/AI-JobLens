@@ -1,19 +1,19 @@
-# Watched Searches (see GLOSSARY.md): each Fetch Run fetches every one of them on every job board it
-# names. One search term per Watched Search; the comments group them by role family.
+# Watched Searches (see GLOSSARY.md): every 30 min a Fetch Run fetches the few of them that are due on each job
+# board they name (ADR 0006). One search term per Watched Search; the comments group them by role family.
 # Validated at startup (core/watched_search_config.py): an invalid file stops the app.
 
-# Job Postings requested per Watched Search x job board per day of look-back. An estimate: a pair whose
-# Fetch Run records show it returned exactly what it requested was truncated, so raise this.
+# Job Postings requested per Watched Search x job board per day of look-back (at least 10, one search page).
+# An estimate: a truncated fetch (it returned all it requested) asks for 100 more next time by itself.
 daily_quota: 25
 
 # The most one Watched Search x job board requests, however long the look-back. LinkedIn throttles
-# early, so its cap is lower.
+# early, so its cap is lower. A fetch truncated at this cap loses its least relevant Job Postings (#44).
 board_caps:
   linkedin: 100
   indeed: 300
 
-# A random pause from this range (seconds) between two Watched Searches. Lengthen it if LinkedIn
-# starts throttling.
+# A random pause from this range (seconds) between two Watched Searches on one job board in a Fetch Run.
+# Lengthen it if LinkedIn starts throttling.
 pause_seconds:
   min: 15
   max: 30
@@ -26,6 +26,22 @@ detail_pause_seconds:
 
 # The country Indeed searches in.
 indeed_country: Canada
+
+# Per job board (each needs one): a Watched Search is due again this many hours after it was last tried,
+# whether or not that succeeded.
+refresh_interval_hours:
+  linkedin: 12
+  indeed: 12
+
+# Per job board (each needs one): the most Watched Searches one Fetch Run fetches on it, longest-waiting first.
+pairs_per_fetch_run:
+  linkedin: 2
+  indeed: 4
+
+# Per job board, optional: after a 429 on it, no Watched Search is fetched on it for this many hours. A board
+# left out is never paused.
+block_pause_hours:
+  linkedin: 2
 
 watched_searches:
   # Software engineering

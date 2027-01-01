@@ -53,8 +53,12 @@ A single search term, with its location and job boards, kept on a standing list.
 _Avoid_: fetch profile, search subscription, query
 
 **Fetch Run**:
-One pass over every Watched Search on every job board it names. For each Watched Search and job board it records whether that fetch succeeded; the next Fetch Run looks back to the start of the last successful one.
-_Avoid_: scrape, crawl, sync, job update
+One small, frequent step of fetching: the few Watched Searches on job boards that are due to be fetched again, followed by indexing what they returned. A Watched Search on a job board is due a fixed time after it was last tried, whether or not that try succeeded, and each fetch looks back to its **Covered-Up-To** point. No single Fetch Run covers every Watched Search.
+_Avoid_: scrape, crawl, sync, job update, round
+
+**Covered-Up-To**:
+The point in time, kept for each **Watched Search** on each job board, before which fetching is done and never looks again. It moves on when a fetch returns fewer Job Postings than it asked for, or asked for the most the job board allows; in the second case the least relevant Job Postings of that look-back are lost.
+_Avoid_: last success, high-water mark, cursor
 
 **Chunk**:
 A unit of text that is embedded and retrieved on its own; a Resume yields several, a Job Posting yields exactly one (its Title plus all its Job Sections).

@@ -1,5 +1,6 @@
 import json
 from dataclasses import asdict, dataclass
+from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
 
 if TYPE_CHECKING:
-    from core.fetch_run import PairKey, PairOutcome
+    from core.fetch_run import PairHistory, PairKey, PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (
@@ -418,7 +419,36 @@ class MySqlFetchRunStore:
             rows = (await db.execute(stmt)).all()
         return {(term, location, board): started for term, location, board, started in rows}
 
-    async def last_start(self) -> datetime | None:
-        """The start of the latest Fetch Run, whether it succeeded, failed or was cut short."""
+    async def pair_histories(self) -> "dict[PairKey, PairHistory]":
+        """For each Watched Search × job board ever recorded: the start of the latest Fetch Run that fetched
+        it, the start of the latest in which it moved Covered-Up-To (None if never) and its latest outcome."""
+        from core.fetch_run import PairHistory, PairOutcome  # here: core.fetch_run imports this module
+
+        pair = (FetchRunPair.search_term, FetchRunPair.location, FetchRunPair.board)
+        latest_ids = select(func.max(FetchRunPair.id)).group_by(*pair)
+        latest = (select(FetchRunPair, FetchRun.started_at)
+                  .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
+                  .where(FetchRunPair.id.in_(latest_ids)))
+        covered = (select(*pair, func.max(FetchRun.started_at))
+                   .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
+                   .where(FetchRunPair.moved_covered_up_to.is_(True))
+                   .group_by(*pair))
+        fields = [f.name for f in dataclass_fields(PairOutcome)]
         async with self._session_factory() as db:
-            return (await db.execute(select(func.max(FetchRun.started_at)))).scalar_one()
+            covered_up_to = {(t, loc, b): at for t, loc, b, at in (await db.execute(covered)).all()}
+            rows = (await db.execute(latest)).all()
+        histories = {}
+        for row, started_at in rows:
+            key = (row.search_term, row.location, row.board)
+            histories[key] = PairHistory(started_at, covered_up_to.get(key),
+                                         PairOutcome(**{f: getattr(row, f) for f in fields}))
+        return histories
+
+    async def last_blocks(self) -> dict[str, datetime]:
+        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked."""
+        stmt = (select(FetchRunPair.board, func.max(FetchRun.started_at))
+                .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
+                .where(FetchRunPair.blocked.is_(True))
+                .group_by(FetchRunPair.board))
+        async with self._session_factory() as db:
+            return dict((await db.execute(stmt)).all())
