@@ -26,7 +26,7 @@
                               blocked_fetch_runs, paused_until (ISO datetime | null), board_pause_hours (number | null) }],
                    in_progress }
         one "last updated" line per job board; a stale board (last success > 24 h ago, or never) gets a warning;
-        a blocking board adds "blocked since …", and one in a Board Pause "paused until …" (#46)
+        a board in a Board Pause adds "blocked since … · paused until …" (#46)
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -284,8 +284,8 @@
                 </button>
               </sc-if>
             </div>
-            <!-- When each job board last succeeded (#36); a stale board (> 24 h, or never) gets a warning; a blocking
-                 board says since when, and one in a Board Pause until when (#46) -->
+            <!-- When each job board last succeeded (#36); a stale board (> 24 h, or never) gets a warning; a board in a
+                 Board Pause says since when it has been blocking and until when it is paused (#46) -->
             <sc-if value="{{ hasBoards }}" hint-placeholder-val="{{ false }}">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 12px;font-size:12px;">
                 <sc-for list="{{ boardStatuses }}" as="b" hint-placeholder-count="2">
@@ -738,37 +738,32 @@ class Component extends DCLogic {
 
   boardLabel(b) { return ({ linkedin: 'LinkedIn', indeed: 'Indeed' })[b] || b; }
 
-  // "3h ago" / "2d ago" for a last success
-  // "Dec 29"; "23:32"; "2026-12-29 16:15" — all in the browser's local time, as the server's ISO times are read
+  // "Dec 29"; "23:32"; "2026-12-29 16:15". The server's ISO times carry no offset, so they are read in the
+  // browser's time zone, as last_success is: right when the browser and the server share one.
   dayLabel(iso) { return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); }
-  clockLabel(iso) {
-    const d = new Date(iso), pad = n => String(n).padStart(2, '0');
-    return pad(d.getHours()) + ':' + pad(d.getMinutes());
-  }
+  pad2(n) { return String(n).padStart(2, '0'); }
+  clockLabel(iso) { const d = new Date(iso); return this.pad2(d.getHours()) + ':' + this.pad2(d.getMinutes()); }
   stampLabel(iso) {
-    const d = new Date(iso), pad = n => String(n).padStart(2, '0');
-    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + this.clockLabel(iso);
+    const d = new Date(iso);
+    return d.getFullYear() + '-' + this.pad2(d.getMonth() + 1) + '-' + this.pad2(d.getDate()) + ' ' + this.clockLabel(iso);
   }
 
-  // The status line's Board Pause part and the tooltip lines saying why (#46); empty for a board not blocking
+  // For a board in a Board Pause (#46), the status line's addition and the tooltip saying why; empty otherwise,
+  // so a board not in one shows as before
   blockLabel(b) {
-    if (!b.blocked_since) return '';
-    let label = ' · blocked since ' + this.dayLabel(b.blocked_since);
-    if (b.paused_until) {
-      const sameDay = new Date(b.paused_until).toDateString() === new Date().toDateString();
-      label += ' · paused until ' + (sameDay ? '' : this.dayLabel(b.paused_until) + ' ') + this.clockLabel(b.paused_until);
-    }
-    return label;
+    if (!b.paused_until) return '';
+    const sameDay = new Date(b.paused_until).toDateString() === new Date().toDateString();
+    return ' · blocked since ' + this.dayLabel(b.blocked_since)
+      + ' · paused until ' + (sameDay ? '' : this.dayLabel(b.paused_until) + ' ') + this.clockLabel(b.paused_until);
   }
   blockTitle(b) {
-    if (!b.blocked_since) return '';
+    if (!b.paused_until) return '';
     const runs = b.blocked_fetch_runs === 1 ? '1 Fetch Run' : b.blocked_fetch_runs + ' Fetch Runs in a row';
     return this.boardLabel(b.board) + ' has answered 429 in ' + runs + ' since ' + this.stampLabel(b.blocked_since) + '.\n'
-      + (b.paused_until
-        ? 'Next try after ' + this.stampLabel(b.paused_until) + ' (Board Pause ' + b.board_pause_hours + 'h).'
-        : 'Its Board Pause is over: the next Fetch Run tries it again.');
+      + 'Next try after ' + this.stampLabel(b.paused_until) + ' (Board Pause ' + b.board_pause_hours + 'h).';
   }
 
+  // "3h ago" / "2d ago" for a last success
   sinceLabel(iso) {
     const hours = Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
     if (hours < 1) return 'just now';

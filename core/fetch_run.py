@@ -282,10 +282,10 @@ class BoardStatus:
     board: str
     last_success: datetime | None
     stale: bool
-    blocked_since: datetime | None = None  # the start of the first Fetch Run of its block streak; None: none
-    blocked_fetch_runs: int = 0  # n: the Fetch Runs in its block streak
-    paused_until: datetime | None = None  # when its current Board Pause ends; None: not in one
-    board_pause_hours: float | None = None  # how long its current Board Pause is, in hours; None: not in one
+    blocked_since: datetime | None  # the start of the first Fetch Run of its block streak; None: none
+    blocked_fetch_runs: int  # n: the Fetch Runs in its block streak
+    paused_until: datetime | None  # when its current Board Pause ends; None: not in one
+    board_pause_hours: float | None  # how long its current Board Pause is, in hours; None: not in one
 
 
 class FetchRunStore(Protocol):
@@ -366,12 +366,12 @@ class FetchRunner:
         statuses = []
         for board in self._boards():
             last, streak = last_success_by_board.get(board), streaks.get(board)
-            until = self._paused_until(board, streak, now)
+            pause = self._current_pause(board, streak, now)
             statuses.append(BoardStatus(
                 board, last, stale=last is None or now - last > STALE_AFTER,
                 blocked_since=streak.since if streak else None, blocked_fetch_runs=streak.count if streak else 0,
-                paused_until=until,
-                board_pause_hours=self._board_pause(board, streak.count) / timedelta(hours=1) if until else None))
+                paused_until=pause[0] if pause else None,
+                board_pause_hours=pause[1] / timedelta(hours=1) if pause else None))
         return statuses
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
@@ -414,12 +414,15 @@ class FetchRunner:
         ladder = self._config.block_pause[board]
         return ladder[min(n, len(ladder)) - 1]
 
-    def _paused_until(self, board: str, streak: BlockStreak | None, now: datetime) -> datetime | None:
-        """When `board`'s Board Pause ends, if it is in one at `now` (`TICK_SLACK` to spare); else None."""
+    def _current_pause(self, board: str, streak: BlockStreak | None, now: datetime
+                       ) -> tuple[datetime, timedelta] | None:
+        """When `board`'s Board Pause ends and how long it is, if it is in one at `now` (`TICK_SLACK` to spare);
+        else None."""
         if board not in self._config.block_pause or streak is None:
             return None
-        until = streak.latest + self._board_pause(board, streak.count)
-        return until if now + TICK_SLACK < until else None
+        pause = self._board_pause(board, streak.count)
+        until = streak.latest + pause
+        return (until, pause) if now + TICK_SLACK < until else None
 
     def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], streaks: dict[str, BlockStreak]
               ) -> tuple[dict[str, list[_Pick]], set[str]]:
@@ -429,7 +432,8 @@ class FetchRunner:
         paused: set[str] = set()
         for board in self._boards():
             streak = streaks.get(board)
-            if (until := self._paused_until(board, streak, now)) is not None:
+            if (pause := self._current_pause(board, streak, now)) is not None:
+                until = pause[0]
                 logger.info("%s in a Board Pause until %s: blocked in %d Fetch Runs in a row, since %s", board,
                             until.isoformat(timespec="minutes"), streak.count,
                             streak.since.isoformat(timespec="minutes"))
