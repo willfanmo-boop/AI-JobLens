@@ -18,10 +18,10 @@ The only daily Fetch Run so far (2026-12-29) had every one of its 14 LinkedIn Wa
 
 - No single Fetch Run covers every Watched Search. With 14 Watched Searches on each board, LinkedIn needs 14 Fetch Runs (7 h) to get through them all, and Indeed 4.
 - The jobs page's staleness threshold (`STALE_AFTER`) drops from 48 h to 24 h, since each pair is refreshed every 12 h.
-- A manual Fetch Run (`POST /jobs/fetch`) is the next Fetch Run brought forward: the same due pairs, caps and pause. It never fetches every pair at once, nor a pair before its refresh interval, so with nothing due it fetches nothing.
+- A manual Fetch Run (`POST /jobs/fetch`) is the next Fetch Run brought forward: the same due pairs, caps and Board Pause. It never fetches every pair at once, nor a pair before its refresh interval, so with nothing due it fetches nothing.
 - `fetch_run_pairs` records `truncated`, `truncated_at_board_cap`, `moved_covered_up_to` and `blocked`. A database from before needs `scripts/migrate_covered_up_to.py`.
 - A Watched Search whose look-back holds more Job Postings than the board cap loses some on every fetch. That shows up as fetches truncated at the board cap, and narrowing such Watched Searches is #44.
-- A blocked LinkedIn detail page during a Watched Search still only warns: its Job Posting is saved without a Job Description. Each Fetch Run not inside a LinkedIn pause then fetches the detail page of at most 3 such Job Postings (random, not Expired), with the same 3–7 s pacing. A 429 there counts towards the LinkedIn Board Pause like a blocked pair, recorded on `fetch_runs` (`scripts/migrate_description_backfill.py`), and a filled Job Description makes its Job Posting pending, so that Fetch Run indexes it (#42).
+- A blocked LinkedIn detail page during a Watched Search still only warns: its Job Posting is saved without a Job Description. Each Fetch Run not inside a LinkedIn Board Pause then fetches the detail page of at most 3 such Job Postings (random, not Expired), with the same 3–7 s pacing. A 429 there counts towards the LinkedIn Board Pause like a blocked pair, recorded on `fetch_runs` (`scripts/migrate_description_backfill.py`), and a filled Job Description makes its Job Posting pending, so that Fetch Run indexes it (#42).
 
 ## Amended: the Board Pause lengthens (#45)
 

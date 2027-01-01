@@ -729,7 +729,7 @@ def test_a_scheduled_call_is_refused_while_a_manual_fetch_run_holds_the_lock():
     assert [run["trigger"] for run in store.runs.values()] == ["manual"]
 
 
-# ── Board pause after a block (#41) ───────────────────────────────────────────────────────────────────────
+# ── Board Pause after a block (#41) ───────────────────────────────────────────────────────────────────────
 
 
 def test_a_linkedin_429_ends_linkedins_turn_and_indeed_carries_on():
@@ -745,7 +745,7 @@ def test_a_linkedin_429_ends_linkedins_turn_and_indeed_carries_on():
     assert {"https://linkedin.test/0", "https://linkedin.test/2"} <= {j["job_url"] for j in upsert.saved}
 
 
-def test_a_linkedin_429_pauses_every_linkedin_pair_for_2h_across_a_restart_while_indeed_goes_on():
+def test_a_first_linkedin_429_starts_a_2h_board_pause_on_every_linkedin_pair_across_a_restart_while_indeed_goes_on():
     scrape = FakeScrape({("role 00", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)})
     _, store, _, _ = _runner(scrape, config=FOURTEEN)
     linkedin_per_run, indeed_per_run = [], []

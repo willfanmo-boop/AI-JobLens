@@ -85,6 +85,10 @@ def test_the_shipped_config_watches_the_cs_roles_in_canada_on_linkedin_and_indee
     ("[2, 6, 12, 24]", "[6, 2]"),
     ("[2, 6, 12, 24]", "2"),  # a number, not a ladder
     ("[2, 6, 12, 24]", "[2, six]"),
+    ("[2, 6, 12, 24]", "[2, .inf]"),
+    ("[2, 6, 12, 24]", "[.nan]"),
+    ("[2, 6, 12, 24]", "['2', 6]"),  # a string, not hours
+    ("[2, 6, 12, 24]", "[true]"),
     ("indeed: [1]}", "glassdoor: [1]}"),  # a board with no cap
 ])
 def test_an_invalid_file_is_rejected(tmp_path, old, new):

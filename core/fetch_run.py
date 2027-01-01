@@ -20,7 +20,7 @@ Which pairs a Fetch Run fetches (#41), all derived from the Fetch Run records (`
   past the ladder, where n is the board's **block streak** (`block_streaks`): the Fetch Runs in a row in
   which it answered 429 (a pair or, on LinkedIn, the Job Description backfill), since the latest Fetch Run
   that sent it a request and got no 429, even one that returned no Job Postings. There is no give-up: past
-  the ladder the board is tried once per last step, as long as it keeps blocking, one pair at a time. Boards
+  the ladder the board is tried once per last step, as long as it keeps blocking, until its first 429. Boards
   without a ladder carry on. Nothing is retried within a Fetch Run: this pause across Fetch Runs is not the
   in-Fetch-Run back-off ADR 0006 rejected.
 Due-ness and pauses are compared with `TICK_SLACK` to spare, so a tick a few seconds early (MySQL keeps whole
@@ -232,9 +232,10 @@ class BlockStreak:
     since: datetime  # the start of the first of them
     latest: datetime  # the start of the latest of them
 
-    def then(self, now: datetime) -> "BlockStreak":
-        """This streak after one more blocked Fetch Run, started at `now`."""
-        return BlockStreak(self.count + 1, self.since, now)
+    @staticmethod
+    def extended(streak: "BlockStreak | None", at: datetime) -> "BlockStreak":
+        """`streak` (None: none yet) after one more blocked Fetch Run, started at `at`."""
+        return BlockStreak(streak.count + 1, streak.since, at) if streak else BlockStreak(1, at, at)
 
 
 def block_streaks(tries: list[BoardTry]) -> dict[str, BlockStreak]:
@@ -244,14 +245,12 @@ def block_streaks(tries: list[BoardTry]) -> dict[str, BlockStreak]:
     for t in tries:
         if not t.blocked:
             streaks.pop(t.board, None)
-        elif t.board in streaks:
-            streaks[t.board] = streaks[t.board].then(t.started_at)
         else:
-            streaks[t.board] = BlockStreak(1, t.started_at, t.started_at)
+            streaks[t.board] = BlockStreak.extended(streaks.get(t.board), t.started_at)
     return streaks
 
 
-def _hours(pause: timedelta) -> str:
+def _as_hours(pause: timedelta) -> str:
     """`pause` as hours:minutes:seconds, hours not rolled into days: 24:00:00, not "1 day, 0:00:00"."""
     minutes, seconds = divmod(int(pause.total_seconds()), 60)
     return f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}"
@@ -478,13 +477,13 @@ class FetchRunner:
             self._log_block(board, now, streak, "")
         return done
 
-    def _log_block(self, board: str, now: datetime, streak: BlockStreak | None, rest: str) -> None:
+    def _log_block(self, board: str, now: datetime, streak: BlockStreak | None, suffix: str) -> None:
         """The WARNING for a board with a Board Pause blocked in the Fetch Run started at `now`, and, once the
         Board Pause is at its ladder's last step, the one suggesting another IP."""
-        streak = streak.then(now) if streak else BlockStreak(1, now, now)
+        streak = BlockStreak.extended(streak, now)
         since = streak.since.isoformat(timespec="minutes")
         logger.warning("%s blocked: Board Pause %s (%s Fetch Run blocked in a row, since %s)%s", board,
-                       _hours(self._board_pause(board, streak.count)), _ordinal(streak.count), since, rest)
+                       _as_hours(self._board_pause(board, streak.count)), _ordinal(streak.count), since, suffix)
         ladder = self._config.block_pause[board]
         if streak.count >= len(ladder):
             logger.warning("%s has been blocked since %s and now waits %gh between tries: try another IP "

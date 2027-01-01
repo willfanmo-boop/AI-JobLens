@@ -106,7 +106,7 @@ def test_a_fetch_run_fills_at_most_3_linkedin_job_postings_without_a_job_descrip
     assert recorded[1].tried == 3 and recorded[1].filled == 3 and not recorded[1].blocked
 
 
-def test_a_429_on_a_detail_page_starts_the_linkedin_pause_and_a_fetch_run_inside_it_fetches_none():
+def test_a_429_on_a_detail_page_starts_the_linkedin_board_pause_and_a_fetch_run_inside_it_fetches_none():
     blocked = FakeScrape(descriptions_result=lambda urls: DetailPages(
         [{"job_url": urls[0], "description": "Build services."}], tried=2, error=BLOCKED_429))
     store = InMemoryFetchRunStore()
@@ -203,3 +203,19 @@ def test_a_backfill_429_after_a_blocked_watched_search_is_the_2nd_fetch_run_bloc
     assert len(scrape.description_calls) == 1 and missing.limits == [3]
     asyncio.run(runner.run_if_due(NOW + timedelta(hours=8)))
     assert len(scrape.description_calls) == 2
+
+
+def test_a_backfill_that_reads_detail_pages_without_a_429_starts_the_linkedin_board_pause_over():
+    """#45: a Fetch Run whose only LinkedIn request is the backfill still resets the ladder when not blocked."""
+    blocked = scrape_frame("linkedin", rows=0, error=BLOCKED_429)
+    scrape = FakeScrape({("software engineer", "linkedin"): blocked})
+    config = replace(CONFIG, refresh_interval={"linkedin": timedelta(hours=12), "indeed": timedelta(minutes=30)})
+    runner, _, _, _ = _runner(scrape, config=config)
+    asyncio.run(runner.run_if_due(NOW))  # the Watched Search is blocked: 1st in a row, paused 2 h
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=2)))  # no pair due; the backfill reads its pages
+
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=12)))  # the pair is due and blocked again
+
+    # the 1st Fetch Run blocked in a row again, so paused 2 h, not 6 h: LinkedIn is back at 14 h, backfill included
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=14)))
+    assert len(scrape.description_calls) == 2  # at 2 h and at 14 h

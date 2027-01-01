@@ -21,6 +21,7 @@ they may hit each job board.
 Loaded once and validated at startup (`main.py`), like `config/retrieval.yaml`: a file that does not
 validate raises `ValueError` and the app does not start.
 """
+import math
 from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import lru_cache
@@ -109,12 +110,14 @@ def _ladders(raw, caps: dict[str, int], path: Path) -> dict[str, tuple[float, ..
     ladders = {}
     for board, steps in raw.items():
         try:
-            if not isinstance(steps, list):
+            if not isinstance(steps, list) or not all(isinstance(h, int | float) and not isinstance(h, bool)
+                                                      for h in steps):
                 raise TypeError
             ladder = tuple(float(h) for h in steps)
         except (TypeError, ValueError) as e:
             raise ValueError(f"{path}: block_pause_hours.{board} needs a list of hours, got {steps!r}") from e
-        if not ladder or ladder[0] <= 0 or any(a >= b for a, b in zip(ladder, ladder[1:])):
+        if not ladder or not all(map(math.isfinite, ladder)) or ladder[0] <= 0 \
+                or any(a >= b for a, b in zip(ladder, ladder[1:])):
             raise ValueError(f"{path}: block_pause_hours.{board} must be non-empty, positive and increasing, "
                              f"got {steps!r}")
         ladders[str(board)] = ladder
