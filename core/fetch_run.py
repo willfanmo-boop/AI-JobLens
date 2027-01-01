@@ -55,6 +55,10 @@ backfill; a 429 is still recorded when the fill fails.
 `board_statuses(now)` is what the jobs page shows (#36, `GET /jobs/boards`): for each job board the Watched
 Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it,
 and whether that is more than `STALE_AFTER` (24 h) before `now`. A board that never succeeded is stale too.
+With it (#46), from the same `block_streaks` and ladder the Board Pause is decided by: `blocked_since` and
+`blocked_fetch_runs`, the start and length of its current block streak (None and 0 when it has none), and, while
+it is in a Board Pause, `paused_until` and `board_pause_hours` (None otherwise). A board without a ladder can
+have a block streak but is never in a Board Pause.
 
 `run_on_schedule(runner)` is the caller behind scheduled Fetch Runs: the FastAPI lifespan runs it as a
 background task that calls `run_if_due` right away and then every `SCHEDULE_INTERVAL` (30 min), until it is
@@ -273,10 +277,15 @@ class FetchRunResult:
 
 @dataclass(frozen=True)
 class BoardStatus:
-    """When a job board last succeeded: the start of the latest Fetch Run in which any pair on it did."""
+    """When a job board last succeeded (the start of the latest Fetch Run in which any pair on it did), and its
+    block streak and Board Pause (#46)."""
     board: str
     last_success: datetime | None
     stale: bool
+    blocked_since: datetime | None = None  # the start of the first Fetch Run of its block streak; None: none
+    blocked_fetch_runs: int = 0  # n: the Fetch Runs in its block streak
+    paused_until: datetime | None = None  # when its current Board Pause ends; None: not in one
+    board_pause_hours: float | None = None  # how long its current Board Pause is, in hours; None: not in one
 
 
 class FetchRunStore(Protocol):
@@ -353,8 +362,17 @@ class FetchRunner:
         last_success_by_board: dict[str, datetime] = {}
         for (_, _, board), started_at in (await self._store.last_successes()).items():
             last_success_by_board[board] = max(last_success_by_board.get(board, started_at), started_at)
-        return [BoardStatus(board, last := last_success_by_board.get(board),
-                            stale=last is None or now - last > STALE_AFTER) for board in self._boards()]
+        streaks = block_streaks(await self._store.board_tries())
+        statuses = []
+        for board in self._boards():
+            last, streak = last_success_by_board.get(board), streaks.get(board)
+            until = self._paused_until(board, streak, now)
+            statuses.append(BoardStatus(
+                board, last, stale=last is None or now - last > STALE_AFTER,
+                blocked_since=streak.since if streak else None, blocked_fetch_runs=streak.count if streak else 0,
+                paused_until=until,
+                board_pause_hours=self._board_pause(board, streak.count) / timedelta(hours=1) if until else None))
+        return statuses
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
         """Start a Fetch Run over the pairs due at `now` in the background; False when one is in progress."""
@@ -396,6 +414,13 @@ class FetchRunner:
         ladder = self._config.block_pause[board]
         return ladder[min(n, len(ladder)) - 1]
 
+    def _paused_until(self, board: str, streak: BlockStreak | None, now: datetime) -> datetime | None:
+        """When `board`'s Board Pause ends, if it is in one at `now` (`TICK_SLACK` to spare); else None."""
+        if board not in self._config.block_pause or streak is None:
+            return None
+        until = streak.latest + self._board_pause(board, streak.count)
+        return until if now + TICK_SLACK < until else None
+
     def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], streaks: dict[str, BlockStreak]
               ) -> tuple[dict[str, list[_Pick]], set[str]]:
         """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the due ones
@@ -404,8 +429,7 @@ class FetchRunner:
         paused: set[str] = set()
         for board in self._boards():
             streak = streaks.get(board)
-            if board in self._config.block_pause and streak is not None \
-                    and now + TICK_SLACK < (until := streak.latest + self._board_pause(board, streak.count)):
+            if (until := self._paused_until(board, streak, now)) is not None:
                 logger.info("%s in a Board Pause until %s: blocked in %d Fetch Runs in a row, since %s", board,
                             until.isoformat(timespec="minutes"), streak.count,
                             streak.since.isoformat(timespec="minutes"))

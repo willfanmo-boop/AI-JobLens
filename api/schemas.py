@@ -40,6 +40,10 @@ class BoardStatusRecord(BaseModel):
     board: str
     last_success: datetime | None  # start of the latest Fetch Run in which the board succeeded
     stale: bool                    # last success more than 24 h ago, or never
+    blocked_since: datetime | None  # start of the first Fetch Run of its block streak; null when not blocking
+    blocked_fetch_runs: int         # the Fetch Runs in a row in which it answered 429; 0 when not blocking
+    paused_until: datetime | None   # when its current Board Pause ends; null when not in one
+    board_pause_hours: float | None  # the length of its current Board Pause; null when not in one
 
 
 class BoardStatusResponse(BaseModel):

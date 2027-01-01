@@ -22,8 +22,11 @@
         returns: 202 { message } when started, 409 { detail: "Fetch Run in progress" } when one is running,
         403 for anyone but an admin (the button is shown only when the signed-in user's role is "admin")
     • GET  {apiBase}/jobs/boards
-        returns: { boards: [{ board, last_success (ISO datetime | null), stale }], in_progress }
-        one "last updated" line per job board; a stale board (last success > 24 h ago, or never) gets a warning
+        returns: { boards: [{ board, last_success (ISO datetime | null), stale, blocked_since (ISO datetime | null),
+                              blocked_fetch_runs, paused_until (ISO datetime | null), board_pause_hours (number | null) }],
+                   in_progress }
+        one "last updated" line per job board; a stale board (last success > 24 h ago, or never) gets a warning;
+        a blocking board adds "blocked since …", and one in a Board Pause "paused until …" (#46)
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -281,7 +284,8 @@
                 </button>
               </sc-if>
             </div>
-            <!-- When each job board last succeeded (#36); a stale board (> 24 h, or never) gets a warning -->
+            <!-- When each job board last succeeded (#36); a stale board (> 24 h, or never) gets a warning; a blocking
+                 board says since when, and one in a Board Pause until when (#46) -->
             <sc-if value="{{ hasBoards }}" hint-placeholder-val="{{ false }}">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 12px;font-size:12px;">
                 <sc-for list="{{ boardStatuses }}" as="b" hint-placeholder-count="2">
@@ -707,9 +711,14 @@ class Component extends DCLogic {
       // 【接口 4/4】GET /jobs/boards  ── 每个 job board 最近一次成功的时间
       // ───────────────────────────────────────────────────────────────────────
       // 请求：无参数，带上 Identity（window.Auth.headers()）
-      // 响应：{ boards: [ { board, last_success, stale }, ... ], in_progress }
+      // 响应：{ boards: [ { board, last_success, stale, blocked_since, blocked_fetch_runs,
+      //                      paused_until, board_pause_hours }, ... ], in_progress }
       //   last_success  该 board 最近一次成功的 Fetch Run 的开始时间（ISO，服务器本地时间）；从未成功为 null
       //   stale         last_success 超过 24 小时或从未成功 → 显示警告
+      //   blocked_since       连续回 429 的第一个 Fetch Run 的开始时间；没在 block 为 null（#46）
+      //   blocked_fetch_runs  连续回 429 的 Fetch Run 个数；没在 block 为 0
+      //   paused_until        当前 Board Pause 结束的时间；不在 Board Pause 为 null
+      //   board_pause_hours   当前 Board Pause 的长度（小时）；不在 Board Pause 为 null
       //   in_progress   是否有 Fetch Run 正在运行
       //
       // 前端用途：职位列表上方每个 board 一行 "last updated"；Fetch Run 运行期间每 15 秒重新读取，
@@ -730,6 +739,36 @@ class Component extends DCLogic {
   boardLabel(b) { return ({ linkedin: 'LinkedIn', indeed: 'Indeed' })[b] || b; }
 
   // "3h ago" / "2d ago" for a last success
+  // "Dec 29"; "23:32"; "2026-12-29 16:15" — all in the browser's local time, as the server's ISO times are read
+  dayLabel(iso) { return new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); }
+  clockLabel(iso) {
+    const d = new Date(iso), pad = n => String(n).padStart(2, '0');
+    return pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  stampLabel(iso) {
+    const d = new Date(iso), pad = n => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + this.clockLabel(iso);
+  }
+
+  // The status line's Board Pause part and the tooltip lines saying why (#46); empty for a board not blocking
+  blockLabel(b) {
+    if (!b.blocked_since) return '';
+    let label = ' · blocked since ' + this.dayLabel(b.blocked_since);
+    if (b.paused_until) {
+      const sameDay = new Date(b.paused_until).toDateString() === new Date().toDateString();
+      label += ' · paused until ' + (sameDay ? '' : this.dayLabel(b.paused_until) + ' ') + this.clockLabel(b.paused_until);
+    }
+    return label;
+  }
+  blockTitle(b) {
+    if (!b.blocked_since) return '';
+    const runs = b.blocked_fetch_runs === 1 ? '1 Fetch Run' : b.blocked_fetch_runs + ' Fetch Runs in a row';
+    return this.boardLabel(b.board) + ' has answered 429 in ' + runs + ' since ' + this.stampLabel(b.blocked_since) + '.\n'
+      + (b.paused_until
+        ? 'Next try after ' + this.stampLabel(b.paused_until) + ' (Board Pause ' + b.board_pause_hours + 'h).'
+        : 'Its Board Pause is over: the next Fetch Run tries it again.');
+  }
+
   sinceLabel(iso) {
     const hours = Math.floor((Date.now() - new Date(iso).getTime()) / 3600000);
     if (hours < 1) return 'just now';
@@ -842,11 +881,12 @@ class Component extends DCLogic {
       hasBoards: this.state.boards.length > 0,
       boardStatuses: this.state.boards.map(b => ({
         label: (b.stale ? '⚠ ' : '') + this.boardLabel(b.board) + ' · '
-          + (b.last_success ? 'last updated ' + this.sinceLabel(b.last_success) : 'never updated'),
-        title: b.last_success
+          + (b.last_success ? 'last updated ' + this.sinceLabel(b.last_success) : 'never updated')
+          + this.blockLabel(b),
+        title: this.blockTitle(b) || (b.last_success
           ? 'Last successful Fetch Run started ' + new Date(b.last_success).toLocaleString()
             + (b.stale ? ' — overdue: check the log for this job board\'s errors' : '')
-          : 'No Fetch Run has succeeded on this job board yet',
+          : 'No Fetch Run has succeeded on this job board yet'),
         style: b.stale
           ? 'padding:3px 9px;border-radius:7px;background:#fdf1e3;color:#a4550a;font-weight:500;'
           : 'padding:3px 9px;border-radius:7px;background:#f4f4f6;color:#6c6c74;',

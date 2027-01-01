@@ -117,7 +117,7 @@ Most endpoints need an Identity: `Authorization: Bearer <token>` (registered use
 | `/chat/{session_id}/history` | GET | Session history |
 | `/chat/{session_id}` | DELETE | Delete one session |
 | `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape the Watched Searches in `config/watched_searches.yaml` that are due on each job board, longest-waiting first (at most 1 LinkedIn, 4 Indeed; none on a job board in a Board Pause) with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
-| `/jobs/boards` | GET | Per job board, the start of its last successful Fetch Run (`last_success`, null if never) and whether that is more than 24 h ago (`stale`), plus whether a Fetch Run is in progress (`in_progress`) |
+| `/jobs/boards` | GET | Per job board, the start of its last successful Fetch Run (`last_success`, null if never) and whether that is more than 24 h ago (`stale`), the start and length of its current streak of Fetch Runs answered 429 (`blocked_since`, `blocked_fetch_runs`) and, in a Board Pause, when it ends and how long it is (`paused_until`, `board_pause_hours`), plus whether a Fetch Run is in progress (`in_progress`) |
 | `/jobs` | GET | List Job Postings (paginated, filterable) |
 | `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |
 | `/resume/status` | GET | Latest upload status and the Active Resume chat is using |

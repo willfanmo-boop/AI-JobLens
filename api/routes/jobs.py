@@ -27,8 +27,8 @@ async def fetch_jobs(http_request: Request):
 
 @router.get("/boards", response_model=BoardStatusResponse, dependencies=[Depends(get_identity)])
 async def board_statuses(http_request: Request):
-    """For each job board, when it last succeeded and whether that is more than 24 h ago, plus whether a
-    Fetch Run is in progress (#36). Open to any Identity; the jobs page shows it."""
+    """For each job board, when it last succeeded and whether that is more than 24 h ago, its block streak and
+    Board Pause (#46), plus whether a Fetch Run is in progress (#36). Open to any Identity; the jobs page shows it."""
     runner = http_request.app.state.fetch_runner
     statuses = await runner.board_statuses(datetime.now())
     return BoardStatusResponse(boards=[BoardStatusRecord(**asdict(s)) for s in statuses],

@@ -1,7 +1,9 @@
-"""Pins the job board status (#36, #41): `GET /jobs/boards`, open to any Identity, returns for each job board the
-Watched Searches name the start of its last successful Fetch Run, taken from the Fetch Run records, and whether
+"""Pins the job board status (#36, #41, #46): `GET /jobs/boards`, open to any Identity, returns for each job board
+the Watched Searches name the start of its last successful Fetch Run, taken from the Fetch Run records, and whether
 that is more than 24 hours ago (a board that never succeeded is stale too), plus whether a Fetch Run is in
-progress. The jobs page reads it to show a "last updated" line per board.
+progress. With it, the board's block streak (since when and how many Fetch Runs in a row it answered 429) and,
+while it is in a Board Pause, when that ends and how long it is. The jobs page reads it to show a "last updated"
+line per board.
 
 Drives the real app through TestClient without its lifespan, as an anonymous Identity, with the app's Fetch
 Runner on the in-memory Fetch Run record store of the Fetch Run tests.
@@ -44,7 +46,11 @@ async def _no_lifespan(app):
 
 def _pair(term, board, succeeded):
     return PairOutcome(term, "Canada", board, 48, 50, 1 if succeeded else 0, 0, 0,
-                       None if succeeded else "429 Too Many Requests", succeeded)
+                       None if succeeded else "connection reset", succeeded)
+
+
+def _blocked(term, board):
+    return PairOutcome(term, "Canada", board, 48, 50, 0, 0, 0, "response status code 429", False, blocked=True)
 
 
 async def _record(store, started_at, pairs):
@@ -127,7 +133,9 @@ def test_a_board_that_never_succeeded_has_no_last_success_and_is_stale(boards_ap
 
     boards = _boards(client.get("/jobs/boards"))
 
-    assert boards["linkedin"] == {"board": "linkedin", "last_success": None, "stale": True}
+    # failed without a 429: never blocked, so no block streak and no Board Pause
+    assert boards["linkedin"] == {"board": "linkedin", "last_success": None, "stale": True, "blocked_since": None,
+                                  "blocked_fetch_runs": 0, "paused_until": None, "board_pause_hours": None}
     assert boards["indeed"]["stale"] is False
 
 
@@ -147,3 +155,44 @@ def test_the_status_says_whether_a_fetch_run_is_in_progress(boards_app):
     release.set()
 
     assert during is True
+
+
+def test_a_board_in_a_board_pause_shows_since_when_it_has_been_blocking_and_when_its_board_pause_ends(boards_app):
+    client, _, store = boards_app()
+    now = datetime.now().replace(microsecond=0)
+    first, second, third = now - timedelta(hours=40), now - timedelta(hours=30), now - timedelta(hours=1)
+    for started_at in (first, second, third):
+        asyncio.run(_record(store, started_at, [_blocked("software engineer", "linkedin")]))
+
+    linkedin = _boards(client.get("/jobs/boards"))["linkedin"]
+
+    # blocked in 3 Fetch Runs in a row: the 3rd step of the 2, 6, 12, 24 h ladder, from the start of the latest
+    assert datetime.fromisoformat(linkedin["blocked_since"]) == first
+    assert datetime.fromisoformat(linkedin["paused_until"]) == third + timedelta(hours=12)
+    assert linkedin["blocked_fetch_runs"] == 3
+    assert linkedin["board_pause_hours"] == 12
+
+
+def test_a_board_whose_block_streak_was_reset_shows_no_block_and_no_board_pause(boards_app):
+    client, _, store = boards_app()
+    now = datetime.now()
+    asyncio.run(_record(store, now - timedelta(hours=30), [_blocked("software engineer", "linkedin")]))
+    asyncio.run(_record(store, now - timedelta(hours=20), [_blocked("software engineer", "linkedin")]))
+    asyncio.run(_record(store, now - timedelta(hours=1), [_pair("software engineer", "linkedin", False)]))
+
+    linkedin = _boards(client.get("/jobs/boards"))["linkedin"]
+
+    assert (linkedin["blocked_since"], linkedin["blocked_fetch_runs"]) == (None, 0)
+    assert (linkedin["paused_until"], linkedin["board_pause_hours"]) == (None, None)
+
+
+def test_a_board_still_blocking_after_its_board_pause_ended_shows_since_when_but_no_board_pause(boards_app):
+    client, _, store = boards_app()
+    since = datetime.now().replace(microsecond=0) - timedelta(hours=3)
+    asyncio.run(_record(store, since, [_blocked("software engineer", "linkedin")]))  # a 2 h Board Pause
+
+    linkedin = _boards(client.get("/jobs/boards"))["linkedin"]
+
+    assert datetime.fromisoformat(linkedin["blocked_since"]) == since
+    assert linkedin["blocked_fetch_runs"] == 1
+    assert (linkedin["paused_until"], linkedin["board_pause_hours"]) == (None, None)
