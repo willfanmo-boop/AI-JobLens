@@ -13,7 +13,7 @@ import pandas as pd
 from langchain_core.messages import AIMessage, HumanMessage
 
 from core.embedding import Embedding
-from core.fetch_run import PairHistory
+from core.fetch_run import BoardTry, PairHistory
 from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
 from core.linkedin_scrape import DetailPages
@@ -269,14 +269,15 @@ class InMemoryFetchRunStore:
             histories[key] = PairHistory(last_tried=started, covered_up_to=covered, latest=o)
         return histories
 
-    async def last_blocks(self):
-        last = {}
-        blocked = [(run_id, o.board) for run_id, o in self.pairs if o.blocked]
-        blocked += [(run_id, "linkedin") for run_id, o in self.descriptions if o.blocked]
-        for run_id, board in blocked:
-            started = self.runs[run_id]["started_at"]
-            last[board] = max(last.get(board, started), started)
-        return last
+    async def board_tries(self):
+        blocked = {}  # (run_id, board) -> answered 429 to any request of that Fetch Run
+        tries = [(run_id, o.board, o.blocked) for run_id, o in self.pairs]
+        tries += [(run_id, "linkedin", o.blocked) for run_id, o in self.descriptions if o.tried or o.blocked]
+        for run_id, board, was_blocked in tries:
+            blocked[run_id, board] = blocked.get((run_id, board), False) or was_blocked
+        return [BoardTry(self.runs[run_id]["started_at"], board, b)
+                for (run_id, board), b in sorted(blocked.items(), key=lambda t: (self.runs[t[0][0]]["started_at"],
+                                                                                 t[0][0]))]
 
 
 class FetchRunStoreDown(InMemoryFetchRunStore):

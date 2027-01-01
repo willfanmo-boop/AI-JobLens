@@ -1,9 +1,9 @@
-"""Pins the Job Description backfill (#42, parent #39): each Fetch Run not inside a LinkedIn pause also fetches
-the detail page of at most 3 LinkedIn Job Postings that have no Job Description, with the configured detail-page
-pause, after LinkedIn's Watched Searches and before indexing, so a filled Job Description is indexed by that
-Fetch Run. A 429 on one of those detail pages starts the same 2 h LinkedIn pause as a blocked Watched Search; one
-inside the pause, or after a Watched Search blocked in the same Fetch Run, fetches none. A backfill step that raises
-is logged and never stops the Fetch Run.
+"""Pins the Job Description backfill (#42, parent #39): each Fetch Run not inside a LinkedIn Board Pause also
+fetches the detail page of at most 3 LinkedIn Job Postings that have no Job Description, with the configured
+detail-page pause, after LinkedIn's Watched Searches and before indexing, so a filled Job Description is indexed
+by that Fetch Run. A 429 on one of those detail pages counts towards the LinkedIn Board Pause like a blocked
+Watched Search (#45); one inside the Board Pause, or after a Watched Search blocked in the same Fetch Run, fetches
+none. A backfill step that raises is logged and never stops the Fetch Run.
 
 Drives `FetchRunner.run_if_due` with the fakes of `tests/test_fetch_run.py` plus a fake lookup of the Job Postings
 without a Job Description, a fake fill, and `FakeScrape`'s detail-page fetch.
@@ -185,3 +185,21 @@ def test_a_backfill_that_raises_is_logged_and_the_fetch_run_still_indexes(caplog
 
     assert result.ran and ("index",) in events and store.descriptions == []
     assert any("Job Description backfill failed" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def test_a_backfill_429_after_a_blocked_watched_search_is_the_2nd_fetch_run_blocked_in_a_row():
+    """#45: a blocked backfill counts towards the lengthening Board Pause like a blocked Watched Search."""
+    scrape = FakeScrape({("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)},
+                        descriptions_result=lambda urls: DetailPages([], tried=1, error=BLOCKED_429))
+    # Indeed is due every tick, so each tick is a Fetch Run; the LinkedIn pair only 12 h after it was tried
+    config = replace(CONFIG, refresh_interval={"linkedin": timedelta(hours=12), "indeed": timedelta(minutes=30)})
+    runner, _, missing, _ = _runner(scrape, config=config)
+    asyncio.run(runner.run_if_due(NOW))  # the Watched Search is blocked: paused 2 h
+
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=2)))  # no pair due, the backfill is blocked: paused 6 h
+    assert len(scrape.description_calls) == 1
+
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=7, minutes=30)))
+    assert len(scrape.description_calls) == 1 and missing.limits == [3]
+    asyncio.run(runner.run_if_due(NOW + timedelta(hours=8)))
+    assert len(scrape.description_calls) == 2

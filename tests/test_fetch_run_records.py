@@ -2,8 +2,9 @@
 and one of Watched Search × job board outcomes, truncation, Covered-Up-To move and block included, and the MySQL
 record store writes each pair as it is recorded, so a Fetch Run cut short before it finishes keeps the pairs
 already done. Derived from these rows, never stored apart: each pair's last success, its history (last tried,
-Covered-Up-To, latest outcome) and each job board's last block, so a restart keeps a board pause (#41). A Fetch
-Run also records its Job Description backfill (#42), and a blocked one counts as a LinkedIn block.
+Covered-Up-To, latest outcome) and each Fetch Run's try of each job board, blocked or not, so a restart keeps a
+Board Pause and its place on the ladder (#41, #45). A Fetch Run also records its Job Description backfill (#42),
+which is a LinkedIn try when it requested a detail page, and a blocked one a LinkedIn block.
 
 Runs `MySqlFetchRunStore` against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
@@ -14,7 +15,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from core.fetch_run import DescriptionOutcome, PairHistory, PairOutcome
+from core.fetch_run import BoardTry, DescriptionOutcome, PairHistory, PairOutcome
 from db.crud import MySqlFetchRunStore
 from db.models import Base, FetchRun, FetchRunPair
 
@@ -118,35 +119,39 @@ def test_each_pair_history_holds_its_last_try_its_covered_up_to_and_its_latest_o
                                                                datetime(2026, 12, 20, 9, 0), indeed)}
 
 
-def test_each_boards_last_block_is_the_start_of_the_latest_fetch_run_in_which_a_pair_on_it_was_blocked():
+def test_each_fetch_run_is_one_try_per_job_board_blocked_when_any_pair_on_it_was_in_start_order():
     found = {}
+    quiet = replace(OUTCOME, error="503", blocked=False)
 
     async def scenario(store):
-        found["before"] = await store.last_blocks()
-        for day in (20, 21):
-            run_id = await store.start(datetime(2026, 12, day, 9, 0), "scheduled")
-            await store.record_pair(run_id, OUTCOME)
-        later = await store.start(datetime(2026, 12, 22, 9, 0), "scheduled")
-        await store.record_pair(later, replace(OUTCOME, error="503", blocked=False))
-        await store.record_pair(later, replace(OUTCOME, board="indeed", error=None, succeeded=True, blocked=False))
-        found["after"] = await store.last_blocks()
+        found["before"] = await store.board_tries()
+        later = await store.start(datetime(2026, 12, 22, 9, 0), "scheduled")  # started later, recorded first
+        await store.record_pair(later, quiet)
+        await store.record_pair(later, replace(quiet, board="indeed", error=None, succeeded=True))
+        first = await store.start(datetime(2026, 12, 20, 9, 0), "scheduled")
+        await store.record_pair(first, quiet)
+        await store.record_pair(first, OUTCOME)  # blocked after a pair that was not
+        found["after"] = await store.board_tries()
 
     _records(scenario)
 
-    assert found == {"before": {}, "after": {"linkedin": datetime(2026, 12, 21, 9, 0)}}
+    assert found == {"before": [], "after": [
+        BoardTry(datetime(2026, 12, 20, 9, 0), "linkedin", blocked=True),
+        BoardTry(datetime(2026, 12, 22, 9, 0), "indeed", blocked=False),
+        BoardTry(datetime(2026, 12, 22, 9, 0), "linkedin", blocked=False)]}
 
 
 def test_a_fetch_runs_job_description_backfill_is_recorded_and_a_blocked_one_is_a_linkedin_block():
     found = {}
 
     async def scenario(store):
+        await store.start(datetime(2026, 12, 19, 9, 0), "scheduled")  # no backfill: not a LinkedIn try
         quiet = await store.start(datetime(2026, 12, 20, 9, 0), "scheduled")
         await store.record_descriptions(quiet, DescriptionOutcome(tried=3, filled=3))
-        found["unblocked"] = await store.last_blocks()
         blocked = await store.start(datetime(2026, 12, 21, 9, 0), "scheduled")
+        await store.record_pair(blocked, replace(OUTCOME, error=None, succeeded=True, returned=1, blocked=False))
         await store.record_descriptions(blocked, DescriptionOutcome(tried=2, filled=1, blocked=True))
-        found["blocked"] = await store.last_blocks()
-        found["pairs"] = await store.pair_histories()
+        found["tries"] = await store.board_tries()
 
     async def run():
         engine = create_async_engine("sqlite+aiosqlite://")
@@ -161,7 +166,7 @@ def test_a_fetch_runs_job_description_backfill_is_recorded_and_a_blocked_one_is_
 
     asyncio.run(run())
 
-    assert found["runs"] == [(3, 3, False), (2, 1, True)]
-    assert found["unblocked"] == {}
-    assert found["blocked"] == {"linkedin": datetime(2026, 12, 21, 9, 0)}
-    assert found["pairs"] == {}
+    assert found["runs"] == [(0, 0, False), (3, 3, False), (2, 1, True)]
+    # the blocked backfill makes its Fetch Run a blocked LinkedIn try, though its Watched Search was not
+    assert found["tries"] == [BoardTry(datetime(2026, 12, 20, 9, 0), "linkedin", blocked=False),
+                              BoardTry(datetime(2026, 12, 21, 9, 0), "linkedin", blocked=True)]

@@ -7,9 +7,10 @@
 daily_quota: 25
 
 # The most one Watched Search x job board requests, however long the look-back. LinkedIn throttles
-# early, so its cap is lower. A fetch truncated at this cap loses its least relevant Job Postings (#44).
+# early, so its cap is lower: 30 is 3 search pages. A fetch truncated at this cap loses its least relevant Job
+# Postings (#44); a Watched Search never covered asks for 30 days' worth once, then ~24 h's (~25) (#45).
 board_caps:
-  linkedin: 100
+  linkedin: 30
   indeed: 300
 
 # A random pause from this range (seconds) between two Watched Searches on one job board in a Fetch Run.
@@ -35,13 +36,17 @@ refresh_interval_hours:
 
 # Per job board (each needs one): the most Watched Searches one Fetch Run fetches on it, longest-waiting first.
 pairs_per_fetch_run:
-  linkedin: 2
+  linkedin: 1
   indeed: 4
 
-# Per job board, optional: after a 429 on it, no Watched Search is fetched on it for this many hours. A board
-# left out is never paused.
+# Per job board, optional: its Board Pause ladder, in hours, increasing (#45). After the n-th Fetch Run in a
+# row in which the board answered 429, no Watched Search is fetched on it for the n-th step; past the ladder,
+# the last step, for as long as it keeps blocking. A Fetch Run that tries the board without a 429 starts the
+# ladder over. A 429 also ends that board's turn in its Fetch Run. A board left out is never paused. Indeed
+# has never been blocked: its ladder is a precaution.
 block_pause_hours:
-  linkedin: 2
+  linkedin: [2, 6, 12, 24]
+  indeed: [2, 6, 12, 24]
 
 watched_searches:
   # Software engineering

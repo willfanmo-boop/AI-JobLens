@@ -1,9 +1,12 @@
 """Pins the Fetch Run (#31, #32, #35, #37, #38, #40, #41; ADR 0006): every 30 min a Fetch Run fetches the Watched
 Search × job board pairs that are due, 12 h after each was last tried whether or not it succeeded, longest-waiting
-first and at most 2 LinkedIn and 4 Indeed pairs; with none due it returns `not_due` and records nothing. A manual
-Fetch Run is the next one brought forward: the same due pairs, caps and board pause. A LinkedIn 429 ends
-LinkedIn's turn in that Fetch Run and pauses every LinkedIn pair for 2 h, derived from the records so a restart
-keeps it; Indeed is unaffected.
+first and at most 1 LinkedIn and 4 Indeed pairs; with none due it returns `not_due` and records nothing. A manual
+Fetch Run is the next one brought forward: the same due pairs, caps and Board Pause. A 429 ends that board's turn
+in its Fetch Run and starts a Board Pause on it, derived from the records so a restart keeps it, while the other
+board goes on. The n-th Fetch Run blocked in a row on a board pauses it for the n-th step of its ladder (2 h, 6 h,
+12 h, 24 h), later ones for the last step; a Fetch Run that tried it without a 429 starts the ladder over. The
+blocked WARNING names the Board Pause, n and the start of the streak, and at the last step another suggests
+another IP (#45).
 
 Each pair looks back to its Covered-Up-To plus a 12 h buffer, at most 30 days (30 days when never covered), sent as
 `hours_old`, and requests `daily_quota × look-back days`, at least 10 and at most the board cap. A truncated fetch
@@ -55,7 +58,8 @@ LOOK_BACK_HOURS = 720  # the Expired Job Posting window, 30 days (#29)
 CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("software engineer", "Canada", ("linkedin", "indeed")),
                       WatchedSearch("data engineer", "Canada", ("linkedin", "indeed"))),
-    daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(15.0, 30.0))
+    daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(15.0, 30.0),
+    pairs_per_fetch_run={"linkedin": 2, "indeed": 4})  # both Watched Searches on each board in one Fetch Run
 # 14 Watched Searches on both boards, as shipped
 FOURTEEN = WatchedSearchConfig(
     tuple(WatchedSearch(f"role {i:02d}", "Canada", ("linkedin", "indeed")) for i in range(14)),
@@ -634,19 +638,18 @@ def _recorded(term, board, returned, error=None, requested=100):
                        moved_covered_up_to=succeeded)
 
 
-def test_a_fetch_run_takes_at_most_2_linkedin_and_4_indeed_pairs_longest_waiting_first():
+def test_a_fetch_run_takes_at_most_1_linkedin_and_4_indeed_pairs_longest_waiting_first():
     scrape = FakeScrape()
     runner, _, _, _ = _runner(scrape, config=FOURTEEN)
 
     assert asyncio.run(runner.run_if_due(NOW)).ran
 
     # none tried yet: all have waited equally long, so config order decides
-    assert _fetched(scrape) == sorted([("role 00", "linkedin"), ("role 01", "linkedin")]
-                                      + [(f"role {i:02d}", "indeed") for i in range(4)])
+    assert _fetched(scrape) == sorted([("role 00", "linkedin")] + [(f"role {i:02d}", "indeed") for i in range(4)])
 
 
-def test_the_14_never_succeeded_linkedin_pairs_drain_at_2_per_fetch_run():
-    """After deploy every LinkedIn pair was tried once and blocked; they come back 2 per Fetch Run."""
+def test_the_14_never_succeeded_linkedin_pairs_drain_at_1_per_fetch_run():
+    """After deploy every LinkedIn pair was tried once and blocked; they come back 1 per Fetch Run."""
     scrape = FakeScrape()
     runner, store, _, _ = _runner(scrape, config=FOURTEEN)
 
@@ -658,13 +661,13 @@ def test_the_14_never_succeeded_linkedin_pairs_drain_at_2_per_fetch_run():
 
     asyncio.run(seed())
     linkedin_per_run = []
-    for n in range(8):
+    for n in range(15):
         since = len(scrape.calls)
         asyncio.run(runner.run_if_due(NOW + n * timedelta(minutes=30)))
         linkedin_per_run.append([term for term, board in _fetched(scrape, since) if board == "linkedin"])
 
-    assert linkedin_per_run[:7] == [[f"role {2 * n:02d}", f"role {2 * n + 1:02d}"] for n in range(7)]
-    assert linkedin_per_run[7] == []
+    assert linkedin_per_run[:14] == [[f"role {n:02d}"] for n in range(14)]
+    assert linkedin_per_run[14] == []
 
 
 def test_a_pair_is_due_12h_after_it_was_last_tried_whether_or_not_it_succeeded():
@@ -754,19 +757,21 @@ def test_a_linkedin_429_pauses_every_linkedin_pair_for_2h_across_a_restart_while
         linkedin_per_run.append([t for t, b in fetched if b == "linkedin"])
         indeed_per_run.append(len([t for t, b in fetched if b == "indeed"]))
 
-    assert linkedin_per_run == [["role 00"], [], [], [], ["role 01", "role 02"]]
+    assert linkedin_per_run == [["role 00"], [], [], [], ["role 01"]]
     assert indeed_per_run == [4, 4, 4, 2, 0]  # 14 Indeed pairs drain 4 at a time, unpaused
 
 
-def test_an_indeed_429_does_not_pause_indeed():
-    scrape = FakeScrape({("role 00", "indeed"): scrape_frame("indeed", rows=0, error=BLOCKED_429)})
+def test_an_indeed_429_ends_indeeds_turn_and_pauses_indeed_while_linkedin_goes_on():
+    """#45: Indeed has a Board Pause too, as a precaution."""
+    scrape = FakeScrape({("role 01", "indeed"): scrape_frame("indeed", rows=0, error=BLOCKED_429)})
     runner, store, _, _ = _runner(scrape, config=FOURTEEN)
 
     asyncio.run(runner.run_if_due(NOW))
     asyncio.run(runner.run_if_due(NOW + timedelta(minutes=30)))
 
-    assert len([1 for _, board in _fetched(scrape) if board == "indeed"]) == 8
-    assert _outcome(store, "role 00", "indeed").blocked
+    assert [t for t, board in _fetched(scrape) if board == "indeed"] == ["role 00", "role 01"]
+    assert len([1 for _, board in _fetched(scrape) if board == "linkedin"]) == 2
+    assert _outcome(store, "role 01", "indeed").blocked
 
 
 def test_a_manual_fetch_run_takes_the_due_pairs_under_the_same_caps_and_pause():
@@ -790,3 +795,76 @@ def test_a_manual_fetch_run_takes_at_most_the_per_fetch_run_cap_and_skips_a_paus
     _manual_at(runner, NOW + timedelta(minutes=1))
 
     assert _fetched(scrape, since=5) == [(f"role {i:02d}", "indeed") for i in range(4, 8)]
+
+
+# ── A Board Pause lengthens while a job board keeps blocking (#45) ─────────────────────────────────────────
+
+LADDER = tuple(timedelta(hours=h) for h in (2, 6, 12, 24))
+# one Watched Search on LinkedIn, due every 30 min, so only the Board Pause decides when LinkedIn is tried
+LINKEDIN_ONLY = WatchedSearchConfig((WatchedSearch("software engineer", "Canada", ("linkedin",)),),
+                                    daily_quota=25, board_caps={"linkedin": 30}, pause_seconds=(0, 0),
+                                    refresh_interval={"linkedin": timedelta(minutes=30)},
+                                    pairs_per_fetch_run={"linkedin": 1}, block_pause={"linkedin": LADDER})
+
+
+def _ticks(runner, scrape, start, hours):
+    """A scheduled Fetch Run every 30 min for `hours` from `start`; the hours after `start` at which a
+    LinkedIn Watched Search was fetched."""
+    tried = []
+    for tick in range(hours * 2 + 1):
+        since = len(scrape.calls)
+        asyncio.run(runner.run_if_due(start + tick * timedelta(minutes=30)))
+        if any(c["site_name"] == ["linkedin"] for c in scrape.calls[since:]):
+            tried.append(tick / 2)
+    return tried
+
+
+def test_the_nth_fetch_run_blocked_in_a_row_uses_the_nth_ladder_step_and_later_ones_the_last():
+    scrape = FakeScrape({("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)})
+    runner, _, _, _ = _runner(scrape, config=LINKEDIN_ONLY)
+
+    # paused 2 h, then 6 h, 12 h, 24 h, and 24 h for every block after that
+    assert _ticks(runner, scrape, NOW, hours=70) == [0, 2, 8, 20, 44, 68]
+
+
+def test_a_fetch_run_that_tried_the_board_without_a_429_resets_the_ladder_even_with_nothing_returned():
+    blocked = scrape_frame("linkedin", rows=0, error=BLOCKED_429)
+    scrape = FakeScrape({("software engineer", "linkedin"): blocked})
+    runner, _, _, _ = _runner(scrape, config=LINKEDIN_ONLY)
+    assert _ticks(runner, scrape, NOW, hours=2) == [0, 2]  # 2nd block in a row: paused 6 h
+
+    scrape.results = {("software engineer", "linkedin"): scrape_frame("linkedin", rows=0)}  # a quiet try
+    assert _ticks(runner, scrape, NOW + timedelta(hours=8), hours=0) == [0]
+
+    scrape.results = {("software engineer", "linkedin"): blocked}
+    # the next blocks are the 1st and 2nd in a row again: paused 2 h, then 6 h
+    assert _ticks(runner, scrape, NOW + timedelta(hours=8, minutes=30), hours=10) == [0, 2, 8]
+
+
+def _blocked_warnings(log_output):
+    return [line.split("core.fetch_run: ", 1)[1] for line in log_output.getvalue().splitlines()
+            if "WARNING" in line and "blocked" in line and "Watched Search" not in line]
+
+
+def test_the_blocked_warning_names_the_board_pause_n_and_the_streak_start_and_the_last_step_suggests_another_ip(
+        log_output):
+    scrape = FakeScrape({("software engineer", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)})
+    runner, _, _, _ = _runner(scrape, config=LINKEDIN_ONLY)
+
+    _ticks(runner, scrape, NOW, hours=44)  # blocked at 09:00, 11:00, 17:00, 05:00 and 05:00
+
+    assert _blocked_warnings(log_output) == [
+        "linkedin blocked: Board Pause 2:00:00 (1st Fetch Run blocked in a row, since 2026-12-27T09:00), "
+        "0 pairs left for later",
+        "linkedin blocked: Board Pause 6:00:00 (2nd Fetch Run blocked in a row, since 2026-12-27T09:00), "
+        "0 pairs left for later",
+        "linkedin blocked: Board Pause 12:00:00 (3rd Fetch Run blocked in a row, since 2026-12-27T09:00), "
+        "0 pairs left for later",
+        "linkedin blocked: Board Pause 24:00:00 (4th Fetch Run blocked in a row, since 2026-12-27T09:00), "
+        "0 pairs left for later",
+        "linkedin has been blocked since 2026-12-27T09:00 and now waits 24h between tries: try another IP "
+        "(phone hotspot, router restart)",
+        "linkedin blocked: Board Pause 24:00:00 (5th Fetch Run blocked in a row, since 2026-12-27T09:00), "
+        "0 pairs left for later",
+        "linkedin has been blocked since 2026-12-27T09:00 and now waits 24h between tries: try another IP "
+        "(phone hotspot, router restart)"]

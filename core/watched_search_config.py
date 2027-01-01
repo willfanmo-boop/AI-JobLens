@@ -13,8 +13,10 @@ they may hit each job board.
 - `refresh_interval_hours` and `pairs_per_fetch_run`, each required for every board in `board_caps` (#41): how
   long after it was last tried a Watched Search on that board is due again, and the most pairs on that board
   one Fetch Run takes;
-- `block_pause_hours`, optional per board in `board_caps`: how long every pair on that board waits after one
-  was blocked (HTTP 429). A board left out is never paused.
+- `block_pause_hours`, optional per board in `board_caps`: the ladder of that board's Board Pause (#45), a
+  non-empty, strictly increasing list of hours. After the n-th Fetch Run in a row in which the board answered
+  HTTP 429, no pair on it is fetched for the n-th step, or the last step past the ladder
+  (`core/fetch_run.py`). A board left out is never paused.
 
 Loaded once and validated at startup (`main.py`), like `config/retrieval.yaml`: a file that does not
 validate raises `ValueError` and the app does not start.
@@ -51,8 +53,10 @@ class WatchedSearchConfig:
     # Required from the file for every board in board_caps; a config built in code (tests) gets the shipped values.
     refresh_interval: dict[str, timedelta] = field(
         default_factory=lambda: {"linkedin": timedelta(hours=12), "indeed": timedelta(hours=12)})
-    pairs_per_fetch_run: dict[str, int] = field(default_factory=lambda: {"linkedin": 2, "indeed": 4})
-    block_pause: dict[str, timedelta] = field(default_factory=lambda: {"linkedin": timedelta(hours=2)})
+    pairs_per_fetch_run: dict[str, int] = field(default_factory=lambda: {"linkedin": 1, "indeed": 4})
+    # Per board with a Board Pause, its ladder: the n-th Fetch Run blocked in a row pauses for the n-th step
+    block_pause: dict[str, tuple[timedelta, ...]] = field(default_factory=lambda: {
+        board: tuple(timedelta(hours=h) for h in (2, 6, 12, 24)) for board in ("linkedin", "indeed")})
 
 
 def _watched_search(raw: dict, caps: dict[str, int], path: Path) -> WatchedSearch:
@@ -96,6 +100,29 @@ def _per_board(raw, what: str, caps: dict[str, int], path: Path, *, required: bo
     return values
 
 
+def _ladders(raw, caps: dict[str, int], path: Path) -> dict[str, tuple[float, ...]]:
+    """A non-empty, strictly increasing list of positive hours per job board, from `{board: [hours, …]}`."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: block_pause_hours needs {{board: [hours, …]}}, got {raw!r}")
+    ladders = {}
+    for board, steps in raw.items():
+        try:
+            if not isinstance(steps, list):
+                raise TypeError
+            ladder = tuple(float(h) for h in steps)
+        except (TypeError, ValueError) as e:
+            raise ValueError(f"{path}: block_pause_hours.{board} needs a list of hours, got {steps!r}") from e
+        if not ladder or ladder[0] <= 0 or any(a >= b for a, b in zip(ladder, ladder[1:])):
+            raise ValueError(f"{path}: block_pause_hours.{board} must be non-empty, positive and increasing, "
+                             f"got {steps!r}")
+        ladders[str(board)] = ladder
+    if unknown := [b for b in ladders if b not in caps]:
+        raise ValueError(f"{path}: block_pause_hours names boards without a cap in board_caps: {unknown}")
+    return ladders
+
+
 @lru_cache
 def load_watched_search_config(path: Path = _CONFIG_PATH) -> WatchedSearchConfig:
     raw = yaml.safe_load(path.read_text()) or {}
@@ -122,9 +149,9 @@ def load_watched_search_config(path: Path = _CONFIG_PATH) -> WatchedSearchConfig
     per_run = _per_board(raw.get("pairs_per_fetch_run"), "pairs_per_fetch_run", caps, path, required=True)
     if fractional := [b for b, v in per_run.items() if v != int(v)]:
         raise ValueError(f"{path}: pairs_per_fetch_run must be whole numbers, not for {fractional}")
-    block = _per_board(raw.get("block_pause_hours"), "block_pause_hours", caps, path, required=False)
+    block = _ladders(raw.get("block_pause_hours"), caps, path)
     return WatchedSearchConfig(
         searches, quota, caps, pause, detail_pauses, str(raw.get("indeed_country") or "Canada"),
         refresh_interval={b: v * one_hour for b, v in refresh.items()},
         pairs_per_fetch_run={b: int(v) for b, v in per_run.items()},
-        block_pause={b: v * one_hour for b, v in block.items()})
+        block_pause={b: tuple(h * one_hour for h in ladder) for b, ladder in block.items()})

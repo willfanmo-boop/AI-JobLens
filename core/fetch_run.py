@@ -1,5 +1,5 @@
 """Fetch Run: one small, frequent step of fetching, over the few Watched Search × job board pairs that are due
-(#28, #31, #35, #37, #40, #41, #42; ADR 0006).
+(#28, #31, #35, #37, #40, #41, #42, #45; ADR 0006).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` runs a Fetch Run over the pairs due at `now` and
 returns each pair's outcome, or status `not_due` when none is (no Fetch Run is recorded, nothing is indexed).
@@ -7,17 +7,22 @@ Both ways in fetch the same pairs.
 `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run is in flight.
 
 Which pairs a Fetch Run fetches (#41), all derived from the Fetch Run records (`FetchRunStore.pair_histories`,
-`last_blocks`), so a restart changes nothing:
+`board_tries`), so a restart changes nothing:
 - a pair is **due** its board's refresh interval (`refresh_interval`, 12 h) after it was last *tried*, the
   start of the latest Fetch Run that fetched it, whether or not that fetch succeeded. A pair never tried is
   due at once;
 - per job board, the due pairs that waited longest (last tried earliest, never tried first, then config
-  order) are taken, at most that board's `pairs_per_fetch_run` (2 LinkedIn, 4 Indeed). The first Fetch
-  Runs after deploy therefore drain the 14 never-succeeded LinkedIn pairs 2 at a time;
-- a **board pause**: a pair whose board error carries HTTP 429 is recorded `blocked`, on any board. On a
-  board with a `block_pause` (LinkedIn, 2 h) it also ends that board's turn in its Fetch Run (the pair
-  fails; its rows are saved), and no pair on that board is fetched until the pause has passed since the
-  start of that Fetch Run. Boards without one (Indeed) carry on. Nothing is retried within a Fetch Run.
+  order) are taken, at most that board's `pairs_per_fetch_run` (1 LinkedIn, 4 Indeed);
+- a **Board Pause** (#41, #45): a pair whose board error carries HTTP 429 is recorded `blocked`, on any board.
+  On a board with a `block_pause` ladder (LinkedIn and Indeed, 2 h, 6 h, 12 h, 24 h) it also ends that
+  board's turn in its Fetch Run (the pair fails; its rows are saved). No pair on that board is then fetched
+  until the n-th step of its ladder has passed since the start of that Fetch Run, the last step for every n
+  past the ladder, where n is the board's **block streak** (`block_streaks`): the Fetch Runs in a row in
+  which it answered 429 (a pair or, on LinkedIn, the Job Description backfill), since the latest Fetch Run
+  that sent it a request and got no 429, even one that returned no Job Postings. There is no give-up: past
+  the ladder the board is tried once per last step, as long as it keeps blocking, one pair at a time. Boards
+  without a ladder carry on. Nothing is retried within a Fetch Run: this pause across Fetch Runs is not the
+  in-Fetch-Run back-off ADR 0006 rejected.
 Due-ness and pauses are compared with `TICK_SLACK` to spare, so a tick a few seconds early (MySQL keeps whole
 seconds) does not put a pair off by a whole `SCHEDULE_INTERVAL`.
 
@@ -43,8 +48,9 @@ or one of them was blocked in this Fetch Run, the Fetch Run also fetches the det
 (`LinkedInScrape.descriptions`). It runs even in a Fetch Run with no LinkedIn pair due. Each Job Description read
 is filled in (`db.crud.fill_job_descriptions`), which makes its Job Posting pending, so this Fetch Run's indexing
 takes it. What it did is recorded on the Fetch Run (`FetchRunStore.record_descriptions`); a 429 there is
-recorded `blocked` and starts the LinkedIn pause like a blocked pair (`last_blocks`). A backfill step that raises
-is logged and stops only the backfill; a 429 is still recorded when the fill fails.
+recorded `blocked` and counts towards the LinkedIn Board Pause like a blocked pair; a backfill that requested a
+detail page without a 429 resets it (`board_tries`). A backfill step that raises is logged and stops only the
+backfill; a 429 is still recorded when the fill fails.
 
 `board_statuses(now)` is what the jobs page shows (#36, `GET /jobs/boards`): for each job board the Watched
 Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it,
@@ -79,11 +85,13 @@ A Fetch Run:
   end of every Fetch Run (one runs at a time, so no lock is needed);
 - logs, under one id (the caller's request id, or a fresh one for a scheduled Fetch Run), a start line naming
   how many pairs per board it takes, a line per paused board, one INFO line per pair, a WARNING per failed
-  pair with the board's error, and one summary line that also counts JobSpy's `attrs["warnings"]`.
+  pair with the board's error, and one summary line that also counts JobSpy's `attrs["warnings"]`. A board
+  with a Board Pause blocked in the Fetch Run gets a WARNING naming its Board Pause, its block streak and
+  when that began; once the Board Pause is at its ladder's last step, another suggests trying another IP.
 
 `FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background and returns at once; one
 that raises is logged with its traceback under the caller's id. It is the next Fetch Run, brought forward: the
-same due pairs, per-board caps and board pauses, so it never fetches every pair at once nor a pair before its
+same due pairs, per-board caps and Board Pauses, so it never fetches every pair at once nor a pair before its
 refresh interval (with none due it logs so at INFO and records nothing). `in_progress`
 turns False only once a Fetch Run is over (#38): each way in releases its claim last, in a `finally`, so a
 caller waiting on it finds a manual Fetch Run's failure already logged, and a cancelled Fetch Run releases it
@@ -198,7 +206,7 @@ class DescriptionOutcome:
     """What a Fetch Run's Job Description backfill did (#42), as recorded."""
     tried: int  # LinkedIn detail pages requested
     filled: int  # Job Postings given a Job Description
-    blocked: bool = False  # LinkedIn answered 429: starts the LinkedIn pause like a blocked pair
+    blocked: bool = False  # LinkedIn answered 429: counts towards its Board Pause like a blocked pair
 
 
 @dataclass(frozen=True)
@@ -207,6 +215,51 @@ class PairHistory:
     last_tried: datetime  # the start of the latest Fetch Run that fetched it, whatever the outcome
     covered_up_to: datetime | None  # the start of the latest Fetch Run in which it moved Covered-Up-To
     latest: PairOutcome  # the outcome of that latest fetch
+
+
+@dataclass(frozen=True)
+class BoardTry:
+    """A Fetch Run that sent a job board a request (a pair or, on LinkedIn, the Job Description backfill)."""
+    started_at: datetime  # the start of that Fetch Run
+    board: str
+    blocked: bool  # the board answered 429 to any of them
+
+
+@dataclass(frozen=True)
+class BlockStreak:
+    """The Fetch Runs in a row in which a job board answered 429, since the latest one in which it did not."""
+    count: int  # n: how many
+    since: datetime  # the start of the first of them
+    latest: datetime  # the start of the latest of them
+
+    def then(self, now: datetime) -> "BlockStreak":
+        """This streak after one more blocked Fetch Run, started at `now`."""
+        return BlockStreak(self.count + 1, self.since, now)
+
+
+def block_streaks(tries: list[BoardTry]) -> dict[str, BlockStreak]:
+    """Each job board's current streak of blocked Fetch Runs; a board whose latest try was not blocked (or
+    never tried) has none. `tries` in the order their Fetch Runs started."""
+    streaks: dict[str, BlockStreak] = {}
+    for t in tries:
+        if not t.blocked:
+            streaks.pop(t.board, None)
+        elif t.board in streaks:
+            streaks[t.board] = streaks[t.board].then(t.started_at)
+        else:
+            streaks[t.board] = BlockStreak(1, t.started_at, t.started_at)
+    return streaks
+
+
+def _hours(pause: timedelta) -> str:
+    """`pause` as hours:minutes:seconds, hours not rolled into days: 24:00:00, not "1 day, 0:00:00"."""
+    minutes, seconds = divmod(int(pause.total_seconds()), 60)
+    return f"{minutes // 60}:{minutes % 60:02d}:{seconds:02d}"
+
+
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
 
 
 @dataclass(frozen=True)
@@ -246,9 +299,9 @@ class FetchRunStore(Protocol):
         """For each pair ever recorded, when it was last tried, its Covered-Up-To and its latest outcome."""
         ...
 
-    async def last_blocks(self) -> dict[str, datetime]:
-        """For each job board, the start of the latest Fetch Run in which a pair on it, or on LinkedIn its Job
-        Description backfill, was blocked."""
+    async def board_tries(self) -> list[BoardTry]:
+        """Each Fetch Run that sent a job board a request (a pair on it or, on LinkedIn, a Job Description
+        backfill that requested a detail page), once per board, in the order the Fetch Runs started."""
         ...
 
 
@@ -338,18 +391,25 @@ class FetchRunner:
         finally:
             request_id_var.reset(token)
 
-    def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], blocks: dict[str, datetime]
+    def _board_pause(self, board: str, n: int) -> timedelta:
+        """The Board Pause after the n-th Fetch Run in a row blocked on `board`: the n-th step of its ladder,
+        the last step past it."""
+        ladder = self._config.block_pause[board]
+        return ladder[min(n, len(ladder)) - 1]
+
+    def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], streaks: dict[str, BlockStreak]
               ) -> tuple[dict[str, list[_Pick]], set[str]]:
         """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the due ones
         that waited longest, at most the board's `pairs_per_fetch_run`. Also the boards that are paused."""
         picks: dict[str, list[_Pick]] = {}
         paused: set[str] = set()
         for board in self._boards():
-            pause = self._config.block_pause.get(board)
-            if pause is not None and board in blocks and now + TICK_SLACK < blocks[board] + pause:
-                logger.info("%s paused until %s: blocked in the Fetch Run of %s", board,
-                            (blocks[board] + pause).isoformat(timespec="minutes"),
-                            blocks[board].isoformat(timespec="minutes"))
+            streak = streaks.get(board)
+            if board in self._config.block_pause and streak is not None \
+                    and now + TICK_SLACK < (until := streak.latest + self._board_pause(board, streak.count)):
+                logger.info("%s in a Board Pause until %s: blocked in %d Fetch Runs in a row, since %s", board,
+                            until.isoformat(timespec="minutes"), streak.count,
+                            streak.since.isoformat(timespec="minutes"))
                 paused.add(board)
                 continue
             interval = self._config.refresh_interval[board]
@@ -365,7 +425,8 @@ class FetchRunner:
 
     async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...] | None:
         started = time.perf_counter()
-        picks, paused = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks())
+        streaks = block_streaks(await self._store.board_tries())
+        picks, paused = self._pick(now, await self._store.pair_histories(), streaks)
         if not picks:  # a scheduled one every tick in between, so only a manual one at INFO
             logger.log(logging.INFO if trigger == "manual" else logging.DEBUG,
                        "Fetch Run not due: no Watched Search is due on any unpaused job board")
@@ -380,7 +441,8 @@ class FetchRunner:
         warnings = 0
         try:
             for board_outcomes in await asyncio.gather(*(
-                    self._fetch_board(run_id, board, picks.get(board, []), now, backfill=board == LINKEDIN and backfill)
+                    self._fetch_board(run_id, board, picks.get(board, []), now, streaks.get(board),
+                                      backfill=board == LINKEDIN and backfill)
                     for board in boards)):
                 for outcome, pair_warnings in board_outcomes:
                     outcomes.append(outcome)
@@ -398,10 +460,11 @@ class FetchRunner:
                     report.failed, expired, warnings)
         return tuple(outcomes)
 
-    async def _fetch_board(self, run_id: int, board: str, picks: list[_Pick], now: datetime, *,
-                           backfill: bool = False) -> list[tuple[PairOutcome, int]]:
-        """Fetch one board's pairs one after another, until one is blocked on a board that pauses; then, with
-        `backfill` and unless blocked, the Job Description backfill."""
+    async def _fetch_board(self, run_id: int, board: str, picks: list[_Pick], now: datetime,
+                           streak: BlockStreak | None, *, backfill: bool = False) -> list[tuple[PairOutcome, int]]:
+        """Fetch one board's pairs one after another, until one is blocked on a board with a Board Pause; then,
+        with `backfill` and unless blocked, the Job Description backfill. `streak`: the board's blocked Fetch
+        Runs in a row before this one."""
         done = []
         for i, pick in enumerate(picks):
             if i:
@@ -409,34 +472,46 @@ class FetchRunner:
             outcome, warnings = await self._fetch_pair(run_id, pick, board, now)
             done.append((outcome, warnings))
             if outcome.blocked and board in self._config.block_pause:
-                logger.warning("%s blocked: paused for %s, %d pairs left for later", board,
-                               self._config.block_pause[board], len(picks) - i - 1)
+                self._log_block(board, now, streak, f", {len(picks) - i - 1} pairs left for later")
                 return done
-        if backfill:
-            await self._backfill_descriptions(run_id, now)
+        if backfill and await self._backfill_descriptions(run_id, now) and board in self._config.block_pause:
+            self._log_block(board, now, streak, "")
         return done
 
-    async def _backfill_descriptions(self, run_id: int, now: datetime) -> None:
+    def _log_block(self, board: str, now: datetime, streak: BlockStreak | None, rest: str) -> None:
+        """The WARNING for a board with a Board Pause blocked in the Fetch Run started at `now`, and, once the
+        Board Pause is at its ladder's last step, the one suggesting another IP."""
+        streak = streak.then(now) if streak else BlockStreak(1, now, now)
+        since = streak.since.isoformat(timespec="minutes")
+        logger.warning("%s blocked: Board Pause %s (%s Fetch Run blocked in a row, since %s)%s", board,
+                       _hours(self._board_pause(board, streak.count)), _ordinal(streak.count), since, rest)
+        ladder = self._config.block_pause[board]
+        if streak.count >= len(ladder):
+            logger.warning("%s has been blocked since %s and now waits %gh between tries: try another IP "
+                           "(phone hotspot, router restart)", board, since, ladder[-1] / timedelta(hours=1))
+
+    async def _backfill_descriptions(self, run_id: int, now: datetime) -> bool:
         """Fetch the detail page of at most `DESCRIPTIONS_PER_FETCH_RUN` LinkedIn Job Postings without a Job
-        Description, fill the ones read and record what it did. A step that raises is logged, never raised."""
+        Description, fill the ones read and record what it did. A step that raises is logged, never raised.
+        True when LinkedIn answered 429."""
         try:
             async with self._session_factory() as db:
                 urls = await self._find_missing_descriptions(db, DESCRIPTIONS_PER_FETCH_RUN,
                                                              (now - timedelta(days=EXPIRY_DAYS)).date())
             if not urls:
-                return
+                return False
             pages = await asyncio.to_thread(self._scrape.descriptions, job_urls=urls,
                                             detail_pause_seconds=self._config.detail_pause_seconds[LINKEDIN],
                                             country_indeed=self._config.indeed_country)
         except Exception:
             logger.exception("Job Description backfill failed")
-            return
+            return False
         filled = 0
         try:
             if pages.rows:
                 async with self._session_factory() as db:
                     filled = await self._fill_descriptions(db, pages.rows)
-        except Exception:  # still record a 429, so the LinkedIn pause starts
+        except Exception:  # still record a 429, so it counts towards the LinkedIn Board Pause
             logger.exception("Saving the Job Description backfill failed")
         outcome = DescriptionOutcome(pages.tried, filled, blocked=BLOCKED in (pages.error or ""))
         try:
@@ -446,9 +521,8 @@ class FetchRunner:
         logger.info("Job Description backfill: %d LinkedIn detail pages, %d Job Descriptions filled, %d unread",
                     outcome.tried, outcome.filled, pages.warnings)
         if pages.error:
-            logger.warning("Job Description backfill stopped: %s%s", pages.error,
-                           f"; {LINKEDIN} paused for {self._config.block_pause[LINKEDIN]}"
-                           if outcome.blocked and LINKEDIN in self._config.block_pause else "")
+            logger.warning("Job Description backfill stopped: %s", pages.error)
+        return outcome.blocked
 
     def _requested(self, board: str, look_back: int, latest: PairOutcome | None) -> int:
         cap = self._config.board_caps[board]

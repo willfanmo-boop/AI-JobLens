@@ -17,7 +17,7 @@ from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
 
 if TYPE_CHECKING:
-    from core.fetch_run import DescriptionOutcome, PairHistory, PairKey, PairOutcome
+    from core.fetch_run import BoardTry, DescriptionOutcome, PairHistory, PairKey, PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (
@@ -479,16 +479,22 @@ class MySqlFetchRunStore:
                                          PairOutcome(**{f: getattr(row, f) for f in fields}))
         return histories
 
-    async def last_blocks(self) -> dict[str, datetime]:
-        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked, or, for
-        LinkedIn, its Job Description backfill was (#42)."""
-        pairs = (select(FetchRunPair.board, func.max(FetchRun.started_at))
+    async def board_tries(self) -> "list[BoardTry]":
+        """Each Fetch Run that sent a job board a request, once per board, in the order the Fetch Runs
+        started: a pair recorded on it or, for LinkedIn, a Job Description backfill that requested a detail
+        page (#42), blocked when any of them answered 429 (#45)."""
+        from core.fetch_run import BoardTry  # here: core.fetch_run imports this module
+
+        pairs = (select(FetchRun.id, FetchRun.started_at, FetchRunPair.board, func.max(FetchRunPair.blocked))
                  .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
-                 .where(FetchRunPair.blocked.is_(True))
-                 .group_by(FetchRunPair.board))
-        backfill = select(func.max(FetchRun.started_at)).where(FetchRun.descriptions_blocked.is_(True))
+                 .group_by(FetchRun.id, FetchRun.started_at, FetchRunPair.board))
+        backfills = (select(FetchRun.id, FetchRun.started_at, FetchRun.descriptions_blocked)
+                     .where((FetchRun.descriptions_tried > 0) | FetchRun.descriptions_blocked.is_(True)))
         async with self._session_factory() as db:
-            blocks = dict((await db.execute(pairs)).all())
-            if (at := (await db.execute(backfill)).scalar()) is not None:
-                blocks["linkedin"] = max(blocks.get("linkedin", at), at)
-        return blocks
+            blocked = {(run_id, started, board): bool(b)
+                       for run_id, started, board, b in (await db.execute(pairs)).all()}
+            for run_id, started, b in (await db.execute(backfills)).all():
+                key = (run_id, started, "linkedin")
+                blocked[key] = blocked.get(key, False) or bool(b)
+        return [BoardTry(started, board, b)
+                for (_, started, board), b in sorted(blocked.items(), key=lambda t: (t[0][1], t[0][0]))]

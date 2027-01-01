@@ -17,7 +17,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 @router.post("/fetch", status_code=202, response_model=FetchRunStarted, dependencies=[Depends(require_admin)])
 async def fetch_jobs(http_request: Request):
     """Start a manual Fetch Run in the background: the next Fetch Run brought forward, over the Watched Searches
-    (`config/watched_searches.yaml`) due on each job board, under the per-Fetch-Run caps and board pauses (#41);
+    (`config/watched_searches.yaml`) due on each job board, under the per-Fetch-Run caps and Board Pauses (#41, #45);
     with none due it fetches nothing. Takes no body. Admin only, 403 otherwise (#33). 409 while a Fetch Run is in
     progress: the trigger is refused, not queued (#34)."""
     if not http_request.app.state.fetch_runner.start(datetime.now(), trigger="manual"):
