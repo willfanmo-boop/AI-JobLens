@@ -44,6 +44,7 @@ from tests.graph.fakes import (
     InMemoryFetchRunStore,
     log_lines,
     no_known_job_urls,
+    no_missing_descriptions,
     scrape_frame,
 )
 
@@ -79,7 +80,8 @@ def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, in
 
     runner = FetchRunner(config, store, FakeEmbedder(), milvus or FakeMilvus(delete_count=2),
                          scrape=scrape or FakeScrape(events=events), upsert=upsert, session_factory=FakeDb,
-                         index=index, pause=pause, find_known_job_urls=find_known_job_urls)
+                         index=index, pause=pause, find_known_job_urls=find_known_job_urls,
+                         find_missing_descriptions=no_missing_descriptions)
     return runner, store, upsert, index
 
 

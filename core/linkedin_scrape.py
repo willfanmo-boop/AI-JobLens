@@ -13,6 +13,12 @@ and changes three things:
   search card only, with no detail request and no pause. Its description and the other detail-page fields
   come back empty, and the upsert keeps the stored ones. Accepted cost: an edited LinkedIn Job Description
   is no longer detected.
+- **Detail pages on their own** (#42): `descriptions(job_urls=…, detail_pause_seconds=…)` reads the detail
+  page of each given LinkedIn Job Posting, with the same pause before each, for the Job Description backfill
+  of a Fetch Run. It stops at the first page answered with HTTP 429 and reports it as `error`, as the search
+  reports a blocked search page; any other unreadable page (closed, redirected) is counted in `warnings` and
+  the fetch goes on. Each page read comes back as its job_url and detail-page fields, shaped as `scrape_jobs`
+  rows carry them.
 - **Sorted by date**: the guest search is sent with `sortBy=DD`, LinkedIn's date sort. Checked live on
   2026-12-31, the `seeMoreJobPostings` guest endpoint ignores it: the same query with and without it came
   back in the same order, not newest first. It is kept in case the endpoint starts honouring it, and
@@ -25,22 +31,36 @@ chosen where the Fetch Runner is built (`core.fetch_run.JobBoardScrape`).
 """
 import random
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass
 
 import pandas as pd
 from jobspy import column_types
 from jobspy.linkedin import LinkedIn
+from jobspy.linkedin.constant import headers
 from jobspy.model import JobPost, ScraperInput
-from jobspy.util import configure_logging
+from jobspy.util import RequestsRotating, configure_logging, create_session
 from requests.adapters import BaseAdapter
 
 ProxySource = Callable[[], list[str]]
 
 LINKEDIN = "linkedin"
+_BLOCKED = "429"  # in JobSpy's check_status message for a detail page LinkedIn refused
 
 
 def no_proxies() -> list[str]:
     return []
+
+
+@dataclass(frozen=True)
+class DetailPages:
+    """What `LinkedInScrape.descriptions` read (#42): for each detail page read, its job_url and detail-page
+    fields (description, pay, job type and level) as `scrape_jobs` rows carry them; how many pages were
+    requested; the 429 that stopped it, if one did; and how many pages could not be read otherwise."""
+    rows: list[dict]
+    tried: int
+    error: str | None = None
+    warnings: int = 0
 
 
 class _PacedLinkedIn(LinkedIn):
@@ -90,3 +110,26 @@ class LinkedInScrape:
         df.attrs = {"errors": {LINKEDIN: scraper.error} if scraper.error else {},
                     "warnings": {LINKEDIN: scraper.warnings} if scraper.warnings else {}}
         return df
+
+    def descriptions(self, *, job_urls: Sequence[str], detail_pause_seconds: tuple[float, float],
+                     country_indeed: str = "usa") -> DetailPages:
+        """The detail pages of the given LinkedIn Job Postings, one after another, until one answers 429."""
+        scraper_input = ScraperInput.model_validate({"site_name": [LINKEDIN], "fetch_description": True,
+                                                     "country_indeed": country_indeed,
+                                                     "proxies": self._proxy_source()})
+        scraper = _PacedLinkedIn((), detail_pause_seconds, self._sleep, self._transport)
+        scraper.scraper_input = scraper_input
+        scraper.session = create_session(RequestsRotating(scraper_input.proxies, clear_cookies=True),
+                                         scraper_input, headers)  # as LinkedIn.scrape builds it
+        rows, tried, error = [], 0, None
+        for job_url in job_urls:
+            tried += 1
+            unread = len(scraper.warnings)
+            details = scraper._fetch_details(job_url.rstrip("/").rsplit("/", 1)[-1])
+            if details:
+                post = JobPost(title="", company="", job_url=job_url, location=None).model_copy(update=details)
+                rows.append({k: v for k, v in post.model_dump().items() if k == "job_url" or k in details})
+            elif len(scraper.warnings) > unread and _BLOCKED in scraper.warnings[-1]:
+                error = scraper.warnings.pop()
+                break
+        return DetailPages(rows, tried, error, len(scraper.warnings))

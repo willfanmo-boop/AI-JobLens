@@ -26,6 +26,7 @@ from tests.graph.fakes import (
     FakeUpsert,
     InMemoryFetchRunStore,
     no_known_job_urls,
+    no_missing_descriptions,
 )
 
 ANON = {"X-Anon-Id": "0b7c3a52-5a8e-4c56-9d1e-3f2a6b1c9e40"}
@@ -63,7 +64,7 @@ def boards_app(monkeypatch):
         store = InMemoryFetchRunStore()
         runner = FetchRunner(CONFIG, store, FakeEmbedder(), FakeMilvus(), scrape=scrape or FakeScrape(),
                              upsert=FakeUpsert(), session_factory=FakeDb, find_known_job_urls=no_known_job_urls,
-                             pause=pause)
+                             find_missing_descriptions=no_missing_descriptions, pause=pause)
         monkeypatch.setattr(app.state, "fetch_runner", runner, raising=False)
         monkeypatch.setattr(app.router, "lifespan_context", _no_lifespan)
         client = TestClient(app, headers=ANON)

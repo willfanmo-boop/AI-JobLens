@@ -126,6 +126,11 @@ class FetchRun(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)  # NULL: the process stopped mid-run
     trigger: Mapped[str] = mapped_column(String(16), nullable=False)  # scheduled | manual
+    # The Job Description backfill (#42), added by scripts/migrate_description_backfill.py on a database made
+    # before it: LinkedIn detail pages requested, Job Postings filled, and whether LinkedIn answered 429
+    descriptions_tried: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    descriptions_filled: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    descriptions_blocked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class FetchRunPair(Base):

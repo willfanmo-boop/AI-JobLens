@@ -16,6 +16,7 @@ from core.embedding import Embedding
 from core.fetch_run import PairHistory
 from core.graph.graph import build_chat_graph
 from core.graph.state import ActiveResume, ChatContext, JobHit, MessageDecision, ResumeSnippet, TaskDecision
+from core.linkedin_scrape import DetailPages
 from core.retrieval_config import load_retrieval_config
 from db.crud import UpsertCounts
 
@@ -183,13 +184,27 @@ def scrape_frame(board, rows=1, error=None, warnings=()):
 
 class FakeScrape:
     """JobSpy-shaped: `results[(search_term, board)]` is the DataFrame (or exception) for that pair; one row
-    and no error otherwise. Records each call's keyword arguments and appends to the shared `events`."""
+    and no error otherwise. Records each call's keyword arguments and appends to the shared `events`.
 
-    def __init__(self, results=None, events=None, before=None):
-        self.results, self.calls = results or {}, []
+    `descriptions` stands in for the LinkedIn detail-page fetch (#42): `descriptions_result(job_urls)` is its
+    `DetailPages` (or exception); by default every page is read and carries a Job Description."""
+
+    def __init__(self, results=None, events=None, before=None, descriptions_result=None):
+        self.results, self.calls, self.description_calls = results or {}, [], []
         self.events = events if events is not None else []
         self.before = before
+        self.descriptions_result = descriptions_result or (lambda urls: DetailPages(
+            [{"job_url": u, "description": f"Build services for {u}."} for u in urls], tried=len(urls)))
         self._lock = threading.Lock()
+
+    def descriptions(self, *, job_urls, detail_pause_seconds, country_indeed):
+        with self._lock:
+            self.description_calls.append({"job_urls": list(job_urls), "detail_pause_seconds": detail_pause_seconds})
+            self.events.append(("descriptions",))
+        result = self.descriptions_result(list(job_urls))
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def __call__(self, **kwargs):
         (board,) = kwargs["site_name"]
@@ -209,9 +224,15 @@ async def no_known_job_urls(db):
     return set()
 
 
+async def no_missing_descriptions(db, limit, posted_since):
+    """Stands in for `db.crud.linkedin_job_urls_without_description`: every LinkedIn Job Posting has a Job
+    Description, so the Job Description backfill (#42) fetches nothing."""
+    return []
+
+
 class InMemoryFetchRunStore:
     def __init__(self):
-        self.runs, self.pairs = {}, []
+        self.runs, self.pairs, self.descriptions = {}, [], []
 
     async def start(self, started_at, trigger):
         run_id = len(self.runs) + 1
@@ -220,6 +241,9 @@ class InMemoryFetchRunStore:
 
     async def record_pair(self, run_id, outcome):
         self.pairs.append((run_id, outcome))
+
+    async def record_descriptions(self, run_id, outcome):
+        self.descriptions.append((run_id, outcome))
 
     async def finish(self, run_id, finished_at):
         self.runs[run_id]["finished_at"] = finished_at
@@ -244,10 +268,11 @@ class InMemoryFetchRunStore:
 
     async def last_blocks(self):
         last = {}
-        for run_id, o in self.pairs:
-            if o.blocked:
-                started = self.runs[run_id]["started_at"]
-                last[o.board] = max(last.get(o.board, started), started)
+        blocked = [(run_id, o.board) for run_id, o in self.pairs if o.blocked]
+        blocked += [(run_id, "linkedin") for run_id, o in self.descriptions if o.blocked]
+        for run_id, board in blocked:
+            started = self.runs[run_id]["started_at"]
+            last[board] = max(last.get(board, started), started)
         return last
 
 

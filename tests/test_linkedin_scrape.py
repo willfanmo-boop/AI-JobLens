@@ -3,6 +3,9 @@
 saved from its search card only), the guest search sorted by date (`sortBy=DD`), and proxies taken from
 the injected proxy source. The result is shaped like JobSpy's `scrape_jobs` DataFrame.
 
+The detail-page fetch of the Job Description backfill (#42) reads the detail page of each given Job Posting with
+the same pause before each, and stops at the first 429, reporting it; another unreadable page is only counted.
+
 Drives `LinkedInScrape`, and the Fetch Run's `JobBoardScrape` that routes LinkedIn to it, over a fake HTTP
 transport that serves search pages and detail pages.
 """
@@ -37,9 +40,10 @@ class FakeLinkedIn(BaseAdapter):
     for every id. Records every request as ("search", params) or ("detail", id), interleaved with
     ("pause", seconds) from the shared `events`."""
 
-    def __init__(self, events, pages=1, status=200):
+    def __init__(self, events, pages=1, status=200, detail_status=None):
         super().__init__()
         self.events, self.pages, self.status = events, pages, status
+        self.detail_status = detail_status or {}  # job id: the status its detail page answers
         self.proxies_seen = []
 
     def send(self, request, **kwargs):
@@ -59,6 +63,7 @@ class FakeLinkedIn(BaseAdapter):
             job_id = int(url.path.rsplit("/", 1)[-1])
             self.events.append(("detail", job_id))
             body = _detail(job_id)
+            response.status_code = self.detail_status.get(job_id, 200)
         response._content = body.encode()
         return response
 
@@ -158,3 +163,41 @@ def test_the_fetch_run_scrape_sends_linkedin_through_the_linkedin_scrape_it_was_
 
     assert others == [["indeed"]]
     assert len(df) == 10 and "http://proxy.test:8080" in transport.proxies_seen[0].values()
+
+
+def _descriptions(events, transport, job_ids, pause=(3.0, 7.0)):
+    scrape = LinkedInScrape(proxy_source=lambda: [], sleep=lambda s: events.append(("pause", s)), transport=transport)
+    return scrape.descriptions(job_urls=[_url(i) for i in job_ids], detail_pause_seconds=pause)
+
+
+def test_the_detail_pages_of_the_given_job_postings_are_read_each_after_a_pause():
+    events = []
+
+    pages = _descriptions(events, FakeLinkedIn(events), [4, 9, 2])
+
+    assert [e for e in events if e[0] == "detail"] == [("detail", 4), ("detail", 9), ("detail", 2)]
+    assert [kind for kind, _ in events] == ["pause", "detail"] * 3
+    assert all(3.0 <= seconds <= 7.0 for kind, seconds in events if kind == "pause")
+    assert [r["job_url"] for r in pages.rows] == [_url(4), _url(9), _url(2)]
+    assert "Build services for job 9." in pages.rows[1]["description"]
+    assert pages.rows[1]["job_level"] == "entry level"
+    assert (pages.tried, pages.error, pages.warnings) == (3, None, 0)
+
+
+def test_a_429_on_a_detail_page_stops_the_fetch_and_is_reported():
+    events = []
+
+    pages = _descriptions(events, FakeLinkedIn(events, detail_status={9: 429}), [4, 9, 2])
+
+    assert [e for e in events if e[0] == "detail"] == [("detail", 4), ("detail", 9)]
+    assert [r["job_url"] for r in pages.rows] == [_url(4)]
+    assert pages.tried == 2 and "429" in pages.error
+
+
+def test_another_unreadable_detail_page_is_counted_and_the_fetch_goes_on():
+    events = []
+
+    pages = _descriptions(events, FakeLinkedIn(events, detail_status={4: 404}), [4, 9])
+
+    assert [r["job_url"] for r in pages.rows] == [_url(9)]
+    assert (pages.tried, pages.error, pages.warnings) == (2, None, 1)

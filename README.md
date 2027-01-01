@@ -56,6 +56,8 @@ On startup the app creates the MySQL tables and Milvus collections and loads BGE
 
 **Upgrading a database made before #41:** run `uv run python -m scripts.migrate_covered_up_to` once before starting the app. It adds the truncation, Covered-Up-To and block columns to `fetch_run_pairs` and fills them in from the Fetch Runs already recorded.
 
+**Upgrading a database made before #42:** run `uv run python -m scripts.migrate_description_backfill` once before starting the app. It adds the Job Description backfill columns to `fetch_runs`.
+
 **Admins.** Only an Admin can start a Fetch Run by hand, so anonymous visitors and ordinary users cannot spend the job boards' request budget. Register an account (in the UI or with `/auth/register`), then make it an admin by email:
 
 ```bash

@@ -7,15 +7,27 @@ A known LinkedIn Job Posting saved from its search card only keeps its stored de
 level, pay); other boards give those fields in the search itself, so theirs are always refreshed. The
 known LinkedIn Job Postings are those saved with a description (#40).
 
+The Job Description backfill (#42) picks, at random, at most a given number of LinkedIn Job Postings without a
+Job Description that are not Expired, and filling one from its detail page sets its description and
+detail-page fields and makes it pending; a Job Posting that has a description by then is left as it is.
+
 Runs the real upsert against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
 import asyncio
+from datetime import date
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from db.crud import get_pending_jobs, linkedin_job_urls_with_description, mark_job_indexed, upsert_jobs
+from db.crud import (
+    fill_job_descriptions,
+    get_pending_jobs,
+    linkedin_job_urls_with_description,
+    linkedin_job_urls_without_description,
+    mark_job_indexed,
+    upsert_jobs,
+)
 from db.models import Base, Job
 
 URL = "https://jobs.test/1"
@@ -169,3 +181,53 @@ def test_the_known_linkedin_job_postings_are_those_saved_with_a_description(jobs
         return await linkedin_job_urls_with_description(db)
 
     assert jobs_db(scenario) == {"https://li.test/1"}
+
+
+# ── Job Description backfill (#42) ────────────────────────────────────────────────────────────────────────────
+SINCE = date(2026, 11, 27)
+
+
+def _dated(url, posted, description=None, site="linkedin"):
+    return {**_posting(description, url=url), "site": site, "date_posted": posted}
+
+
+def test_the_backfill_picks_at_most_the_limit_of_linkedin_job_postings_without_a_description_not_expired(jobs_db):
+    missing = [f"https://www.linkedin.com/jobs/view/{i}" for i in range(5)]
+
+    async def scenario(db):
+        await upsert_jobs(db, [_dated(u, date(2026, 12, 20)) for u in missing] + [
+            _dated("https://www.linkedin.com/jobs/view/undated", None),
+            _dated("https://www.linkedin.com/jobs/view/expired", date(2026, 11, 26)),
+            _dated("https://www.linkedin.com/jobs/view/has", date(2026, 12, 20), DESCRIPTION),
+            _dated("https://indeed.test/none", date(2026, 12, 20), site="indeed"),
+        ])
+        return (await linkedin_job_urls_without_description(db, 3, SINCE),
+                await linkedin_job_urls_without_description(db, 100, SINCE))
+
+    three, every = jobs_db(scenario)
+
+    assert sorted(every) == sorted([*missing, "https://www.linkedin.com/jobs/view/undated"])
+    assert len(three) == 3 and set(three) <= set(every)
+
+
+def test_a_filled_job_description_makes_the_job_posting_pending_with_its_detail_page_fields(jobs_db):
+    async def scenario(db):
+        await upsert_jobs(db, [_posting(url=URL), _posting(url="https://jobs.test/2"),
+                               _posting(DESCRIPTION, url="https://jobs.test/3")])
+        await _mark_all_indexed(db)
+        filled = await fill_job_descriptions(db, [
+            {"job_url": URL, "description": "Own the ledger.", "job_level": "Entry level", "job_type": "fulltime",
+             "min_amount": 90000.0, "max_amount": 120000.0, "currency": "CAD"},
+            {"job_url": "https://jobs.test/2"},  # its detail page gave no description
+            {"job_url": "https://jobs.test/3", "description": "Something else."},  # has one already
+        ])
+        job = (await db.execute(select(Job).where(Job.job_url == URL))).scalar_one()
+        third = (await db.execute(select(Job.description).where(Job.job_url == "https://jobs.test/3"))).scalar_one()
+        return filled, await _pending_urls(db), job, third
+
+    filled, pending, job, third = jobs_db(scenario)
+
+    assert filled == 1 and pending == [URL]
+    assert (job.description, job.job_level, job.job_type, job.min_amount, job.max_amount, job.currency, job.title) \
+        == ("Own the ledger.", "entry", "fulltime", 90000.0, 120000.0, "CAD", "Backend Engineer")
+    assert third == DESCRIPTION

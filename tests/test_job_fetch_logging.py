@@ -43,6 +43,7 @@ from tests.graph.fakes import (
     InMemoryFetchRunStore,
     log_lines,
     no_known_job_urls,
+    no_missing_descriptions,
 )
 
 RULE_DESCRIPTION = """## Responsibilities
@@ -111,7 +112,8 @@ def jobs_app(monkeypatch):
 
         runner = FetchRunner(CONFIG, store, embedder or FakeEmbedder(), FakeMilvus(delete_count=2),
                              scrape=scrape or FakeScrape(), upsert=FakeUpsert(), session_factory=FakeDb,
-                             find_known_job_urls=no_known_job_urls, pause=pause)
+                             find_known_job_urls=no_known_job_urls, pause=pause,
+                             find_missing_descriptions=no_missing_descriptions)
         monkeypatch.setattr(app.state, "fetch_runner", runner, raising=False)
         monkeypatch.setattr(app.router, "lifespan_context", _no_lifespan)
         monkeypatch.setattr(auth, "SECRET_KEY", "test-secret-of-at-least-32-bytes!")

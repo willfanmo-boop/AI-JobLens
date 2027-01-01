@@ -53,7 +53,7 @@ A single search term, with its location and job boards, kept on a standing list.
 _Avoid_: fetch profile, search subscription, query
 
 **Fetch Run**:
-One small, frequent step of fetching: the few Watched Searches on job boards that are due to be fetched again, followed by indexing what they returned. A Watched Search on a job board is due a fixed time after it was last tried, whether or not that try succeeded, and each fetch looks back to its **Covered-Up-To** point. No single Fetch Run covers every Watched Search.
+One small, frequent step of fetching: the few Watched Searches on job boards that are due to be fetched again, followed by indexing what they returned. A Watched Search on a job board is due a fixed time after it was last tried, whether or not that try succeeded, and each fetch looks back to its **Covered-Up-To** point. No single Fetch Run covers every Watched Search. On LinkedIn, unless it is paused after a block, a Fetch Run also fetches the Job Description of a few LinkedIn Job Postings saved without one.
 _Avoid_: scrape, crawl, sync, job update, round
 
 **Covered-Up-To**:

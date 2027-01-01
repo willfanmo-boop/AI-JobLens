@@ -1,12 +1,13 @@
 import json
+import random
 from dataclasses import asdict, dataclass
 from dataclasses import fields as dataclass_fields
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 import pandas as pd
 from langchain_core.messages import messages_to_dict
-from sqlalchemy import and_, case, delete, func, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +17,7 @@ from db.models import FetchRun, FetchRunPair, Job, Resume, Session, User
 from db.session import AsyncSessionLocal
 
 if TYPE_CHECKING:
-    from core.fetch_run import PairHistory, PairKey, PairOutcome
+    from core.fetch_run import DescriptionOutcome, PairHistory, PairKey, PairOutcome
 
 # ── Jobs ──────────────────────────────────────────────────────────────────────
 _UPSERT_FIELDS = (
@@ -85,6 +86,32 @@ async def linkedin_job_urls_with_description(db: AsyncSession) -> set[str]:
     LinkedIn scrape skips (#40, `core/linkedin_scrape.py`)."""
     return set((await db.execute(select(Job.job_url).where(
         Job.source == "linkedin", Job.description.is_not(None)))).scalars().all())
+
+
+async def linkedin_job_urls_without_description(db: AsyncSession, limit: int, posted_since: date) -> list[str]:
+    """At most `limit` job_urls, picked at random, of the LinkedIn Job Postings saved without a Job Description
+    and posted on or after `posted_since` (or with no posting date): the ones a Fetch Run fetches the detail
+    page of (#42). Random, so a detail page that never reads (a closed job) cannot hold the others back."""
+    urls = (await db.execute(select(Job.job_url).where(
+        Job.source == "linkedin", Job.description.is_(None),
+        or_(Job.date_posted.is_(None), Job.date_posted >= posted_since)))).scalars().all()
+    return random.sample(list(urls), min(limit, len(urls)))
+
+
+async def fill_job_descriptions(db: AsyncSession, job_dicts: list[dict]) -> int:
+    """Give the Job Postings in `job_dicts` (matched by job_url) that have no Job Description the description
+    and other detail-page fields read from their detail page (#42), and make them pending for indexing. A row
+    without a description, or a Job Posting that has one by now, is left as it is. Returns how many were filled."""
+    filled = 0
+    for row in (_to_row(j) for j in job_dicts if j.get("job_url")):
+        if row["description"] is None:
+            continue
+        result = await db.execute(update(Job).where(Job.job_url == row["job_url"], Job.description.is_(None))
+                                  .values(index_status="pending", description=row["description"],
+                                          **{f: row[f] for f in _DETAIL_PAGE_FIELDS}))
+        filled += result.rowcount
+    await db.commit()
+    return filled
 
 
 async def get_pending_jobs(db: AsyncSession, limit: int) -> list[Job]:
@@ -402,6 +429,13 @@ class MySqlFetchRunStore:
             db.add(FetchRunPair(fetch_run_id=run_id, **asdict(outcome)))
             await db.commit()
 
+    async def record_descriptions(self, run_id: int, outcome: "DescriptionOutcome") -> None:
+        async with self._session_factory() as db:
+            await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(
+                descriptions_tried=outcome.tried, descriptions_filled=outcome.filled,
+                descriptions_blocked=outcome.blocked))
+            await db.commit()
+
     async def finish(self, run_id: int, finished_at: datetime) -> None:
         async with self._session_factory() as db:
             await db.execute(update(FetchRun).where(FetchRun.id == run_id).values(finished_at=finished_at))
@@ -445,10 +479,15 @@ class MySqlFetchRunStore:
         return histories
 
     async def last_blocks(self) -> dict[str, datetime]:
-        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked."""
-        stmt = (select(FetchRunPair.board, func.max(FetchRun.started_at))
-                .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
-                .where(FetchRunPair.blocked.is_(True))
-                .group_by(FetchRunPair.board))
+        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked, or, for
+        LinkedIn, its Job Description backfill was (#42)."""
+        pairs = (select(FetchRunPair.board, func.max(FetchRun.started_at))
+                 .join(FetchRun, FetchRun.id == FetchRunPair.fetch_run_id)
+                 .where(FetchRunPair.blocked.is_(True))
+                 .group_by(FetchRunPair.board))
+        backfill = select(func.max(FetchRun.started_at)).where(FetchRun.descriptions_blocked.is_(True))
         async with self._session_factory() as db:
-            return dict((await db.execute(stmt)).all())
+            blocks = dict((await db.execute(pairs)).all())
+            if (at := (await db.execute(backfill)).scalar()) is not None:
+                blocks["linkedin"] = max(blocks.get("linkedin", at), at)
+        return blocks

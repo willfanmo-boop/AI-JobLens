@@ -1,5 +1,5 @@
 """Fetch Run: one small, frequent step of fetching, over the few Watched Search × job board pairs that are due
-(#28, #31, #35, #37, #40, #41; ADR 0006).
+(#28, #31, #35, #37, #40, #41, #42; ADR 0006).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` runs a Fetch Run over the pairs due at `now` and
 returns each pair's outcome, or status `not_due` when none is (no Fetch Run is recorded, nothing is indexed).
@@ -34,6 +34,17 @@ pair's Covered-Up-To moves to the start of its Fetch Run when it succeeds and wa
 truncated while already requesting the board cap: that fetch is recorded `truncated_at_board_cap` and its
 least relevant Job Postings are lost (#44). Each pair outcome records `truncated`, `truncated_at_board_cap`,
 `moved_covered_up_to` and `blocked`; the store derives Covered-Up-To from `moved_covered_up_to` alone.
+
+The **Job Description backfill** (#42): a LinkedIn Job Posting whose detail page could not be read was saved
+without a Job Description. In LinkedIn's turn of each Fetch Run, after its pairs and unless LinkedIn is paused
+or one of them was blocked in this Fetch Run, the Fetch Run also fetches the detail page of at most
+`DESCRIPTIONS_PER_FETCH_RUN` (3) of them, picked at random among those not Expired
+(`db.crud.linkedin_job_urls_without_description`), with the configured detail-page pause before each
+(`LinkedInScrape.descriptions`). It runs even in a Fetch Run with no LinkedIn pair due. Each Job Description read
+is filled in (`db.crud.fill_job_descriptions`), which makes its Job Posting pending, so this Fetch Run's indexing
+takes it. What it did is recorded on the Fetch Run (`FetchRunStore.record_descriptions`); a 429 there is
+recorded `blocked` and starts the LinkedIn pause like a blocked pair (`last_blocks`). A backfill step that raises
+is logged and stops only the backfill; a 429 is still recorded when the fill fails.
 
 `board_statuses(now)` is what the jobs page shows (#36, `GET /jobs/boards`): for each job board the Watched
 Searches name, in config order, the start of the latest Fetch Run in which any Watched Search succeeded on it,
@@ -83,7 +94,8 @@ returns status `in_progress`, `start` returns False), never queued. A call claim
 yields, so a second call straight after is refused too. One uvicorn worker is assumed, as everywhere else.
 
 Every collaborator is injected (scrape, record store, upsert and its session factory, the known LinkedIn
-Job Postings lookup, indexer, embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
+Job Postings lookup, the backfill's lookup and fill, indexer, embedder, Milvus, pause, config), so tests drive
+the whole Fetch Run offline.
 """
 import asyncio
 import logging
@@ -100,11 +112,17 @@ from pymilvus import MilvusClient
 
 from core.embedding import Embedder
 from core.job_posting_store import index_and_expire, save_job_postings, to_job_dicts
-from core.linkedin_scrape import LINKEDIN, LinkedInScrape
+from core.linkedin_scrape import LINKEDIN, DetailPages, LinkedInScrape
 from core.logging_config import elapsed_ms, request_id_var, truncate
 from core.rag.job_indexer import EXPIRY_DAYS, index_pending_jobs
 from core.watched_search_config import DETAIL_PAGE_BOARDS, WatchedSearch, WatchedSearchConfig
-from db.crud import UpsertCounts, linkedin_job_urls_with_description, upsert_jobs
+from db.crud import (
+    UpsertCounts,
+    fill_job_descriptions,
+    linkedin_job_urls_with_description,
+    linkedin_job_urls_without_description,
+    upsert_jobs,
+)
 from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
@@ -118,6 +136,7 @@ LOOK_BACK_BUFFER = timedelta(hours=12)
 MIN_REQUESTED = 10  # one search page
 ASK_MORE = 100  # added to what a fetch truncated below the board cap requested, for that pair's next fetch
 BLOCKED = "429"  # in a board's error: the board blocked us (JobSpy: "response status code 429 (blocked: …)")
+DESCRIPTIONS_PER_FETCH_RUN = 3  # LinkedIn Job Postings without a Job Description whose detail page one fetches
 SCHEDULE_INTERVAL = timedelta(minutes=30)
 TICK_SLACK = timedelta(minutes=1)
 # A job board whose last success is older than this is shown with a warning on the jobs page.
@@ -145,6 +164,10 @@ class JobBoardScrape:
             return self._linkedin(**kwargs)
         return self._others(site_name=site_name, **kwargs)
 
+    def descriptions(self, **kwargs) -> DetailPages:
+        """The LinkedIn detail pages of the given Job Postings (#42)."""
+        return self._linkedin.descriptions(**kwargs)
+
 
 def _with_error(error: str | None, stage: str, e: Exception) -> str:
     """`error`, if any, followed by the exception `e` raised at `stage` ("save failed: " and the like)."""
@@ -168,6 +191,14 @@ class PairOutcome:
     truncated_at_board_cap: bool = False  # truncated while requesting the board cap: moved Covered-Up-To anyway
     moved_covered_up_to: bool = False  # Covered-Up-To moved to the start of this Fetch Run
     blocked: bool = False  # the board answered 429
+
+
+@dataclass(frozen=True)
+class DescriptionOutcome:
+    """What a Fetch Run's Job Description backfill did (#42), as recorded."""
+    tried: int  # LinkedIn detail pages requested
+    filled: int  # Job Postings given a Job Description
+    blocked: bool = False  # LinkedIn answered 429: starts the LinkedIn pause like a blocked pair
 
 
 @dataclass(frozen=True)
@@ -203,6 +234,8 @@ class FetchRunStore(Protocol):
 
     async def record_pair(self, run_id: int, outcome: PairOutcome) -> None: ...
 
+    async def record_descriptions(self, run_id: int, outcome: DescriptionOutcome) -> None: ...
+
     async def finish(self, run_id: int, finished_at: datetime) -> None: ...
 
     async def last_successes(self) -> dict[PairKey, datetime]:
@@ -214,7 +247,8 @@ class FetchRunStore(Protocol):
         ...
 
     async def last_blocks(self) -> dict[str, datetime]:
-        """For each job board, the start of the latest Fetch Run in which a pair on it was blocked."""
+        """For each job board, the start of the latest Fetch Run in which a pair on it, or on LinkedIn its Job
+        Description backfill, was blocked."""
         ...
 
 
@@ -237,10 +271,13 @@ class FetchRunner:
     def __init__(self, config: WatchedSearchConfig, store: FetchRunStore, embedder: Embedder,
                  milvus: MilvusClient, *, scrape: JobBoardScrape | None = None, upsert=upsert_jobs,
                  session_factory=AsyncSessionLocal, index=index_pending_jobs, pause=asyncio.sleep,
-                 find_known_job_urls=linkedin_job_urls_with_description):
+                 find_known_job_urls=linkedin_job_urls_with_description,
+                 find_missing_descriptions=linkedin_job_urls_without_description,
+                 fill_descriptions=fill_job_descriptions):
         self._config, self._store, self._embedder, self._milvus = config, store, embedder, milvus
         self._scrape, self._upsert, self._session_factory = scrape or JobBoardScrape(), upsert, session_factory
         self._find_known_job_urls = find_known_job_urls
+        self._find_missing_descriptions, self._fill_descriptions = find_missing_descriptions, fill_descriptions
         self._index, self._pause = index, pause
         self._in_progress = False
         self._background: asyncio.Task | None = None  # held so the running task is not garbage-collected
@@ -302,16 +339,18 @@ class FetchRunner:
             request_id_var.reset(token)
 
     def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], blocks: dict[str, datetime]
-              ) -> dict[str, list[_Pick]]:
+              ) -> tuple[dict[str, list[_Pick]], set[str]]:
         """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the due ones
-        that waited longest, at most the board's `pairs_per_fetch_run`."""
+        that waited longest, at most the board's `pairs_per_fetch_run`. Also the boards that are paused."""
         picks: dict[str, list[_Pick]] = {}
+        paused: set[str] = set()
         for board in self._boards():
             pause = self._config.block_pause.get(board)
             if pause is not None and board in blocks and now + TICK_SLACK < blocks[board] + pause:
                 logger.info("%s paused until %s: blocked in the Fetch Run of %s", board,
                             (blocks[board] + pause).isoformat(timespec="minutes"),
                             blocks[board].isoformat(timespec="minutes"))
+                paused.add(board)
                 continue
             interval = self._config.refresh_interval[board]
             candidates = [_Pick(s, histories.get((s.search_term, s.location, board)))
@@ -322,23 +361,27 @@ class FetchRunner:
             candidates.sort(key=lambda c: c.history.last_tried if c.history else datetime.min)
             if taken := candidates[:self._config.pairs_per_fetch_run[board]]:
                 picks[board] = taken
-        return picks
+        return picks, paused
 
     async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...] | None:
         started = time.perf_counter()
-        picks = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks())
+        picks, paused = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks())
         if not picks:  # a scheduled one every tick in between, so only a manual one at INFO
             logger.log(logging.INFO if trigger == "manual" else logging.DEBUG,
                        "Fetch Run not due: no Watched Search is due on any unpaused job board")
             return None
         logger.info("Fetch Run started: trigger=%s, %d pairs (%s)", trigger, sum(map(len, picks.values())),
                     ", ".join(f"{board} {len(p)}" for board, p in picks.items()))
+        # the Job Description backfill runs in LinkedIn's turn, after its pairs, even when none is due (#42)
+        backfill = LINKEDIN in self._boards() and LINKEDIN not in paused
+        boards = list(picks) + ([LINKEDIN] if backfill and LINKEDIN not in picks else [])
         run_id = await self._store.start(now, trigger)
         outcomes: list[PairOutcome] = []
         warnings = 0
         try:
-            for board_outcomes in await asyncio.gather(*(self._fetch_board(run_id, board, board_picks, now)
-                                                         for board, board_picks in picks.items())):
+            for board_outcomes in await asyncio.gather(*(
+                    self._fetch_board(run_id, board, picks.get(board, []), now, backfill=board == LINKEDIN and backfill)
+                    for board in boards)):
                 for outcome, pair_warnings in board_outcomes:
                     outcomes.append(outcome)
                     warnings += pair_warnings
@@ -355,9 +398,10 @@ class FetchRunner:
                     report.failed, expired, warnings)
         return tuple(outcomes)
 
-    async def _fetch_board(self, run_id: int, board: str, picks: list[_Pick], now: datetime
-                           ) -> list[tuple[PairOutcome, int]]:
-        """Fetch one board's pairs one after another, until one is blocked on a board that pauses."""
+    async def _fetch_board(self, run_id: int, board: str, picks: list[_Pick], now: datetime, *,
+                           backfill: bool = False) -> list[tuple[PairOutcome, int]]:
+        """Fetch one board's pairs one after another, until one is blocked on a board that pauses; then, with
+        `backfill` and unless blocked, the Job Description backfill."""
         done = []
         for i, pick in enumerate(picks):
             if i:
@@ -367,8 +411,44 @@ class FetchRunner:
             if outcome.blocked and board in self._config.block_pause:
                 logger.warning("%s blocked: paused for %s, %d pairs left for later", board,
                                self._config.block_pause[board], len(picks) - i - 1)
-                break
+                return done
+        if backfill:
+            await self._backfill_descriptions(run_id, now)
         return done
+
+    async def _backfill_descriptions(self, run_id: int, now: datetime) -> None:
+        """Fetch the detail page of at most `DESCRIPTIONS_PER_FETCH_RUN` LinkedIn Job Postings without a Job
+        Description, fill the ones read and record what it did. A step that raises is logged, never raised."""
+        try:
+            async with self._session_factory() as db:
+                urls = await self._find_missing_descriptions(db, DESCRIPTIONS_PER_FETCH_RUN,
+                                                             (now - MAX_LOOK_BACK).date())
+            if not urls:
+                return
+            pages = await asyncio.to_thread(self._scrape.descriptions, job_urls=urls,
+                                            detail_pause_seconds=self._config.detail_pause_seconds[LINKEDIN],
+                                            country_indeed=self._config.indeed_country)
+        except Exception:
+            logger.exception("Job Description backfill failed")
+            return
+        filled = 0
+        try:
+            if pages.rows:
+                async with self._session_factory() as db:
+                    filled = await self._fill_descriptions(db, pages.rows)
+        except Exception:  # still record a 429, so the LinkedIn pause starts
+            logger.exception("Saving the Job Description backfill failed")
+        outcome = DescriptionOutcome(pages.tried, filled, blocked=BLOCKED in (pages.error or ""))
+        try:
+            await self._store.record_descriptions(run_id, outcome)
+        except Exception:
+            logger.exception("Recording the Job Description backfill failed")
+        logger.info("Job Description backfill: %d LinkedIn detail pages, %d Job Descriptions filled, %d unread",
+                    outcome.tried, outcome.filled, pages.warnings)
+        if pages.error:
+            logger.warning("Job Description backfill stopped: %s%s", pages.error,
+                           f"; {LINKEDIN} paused for {self._config.block_pause[LINKEDIN]}"
+                           if outcome.blocked and LINKEDIN in self._config.block_pause else "")
 
     def _requested(self, board: str, look_back: int, latest: PairOutcome | None) -> int:
         cap = self._config.board_caps[board]

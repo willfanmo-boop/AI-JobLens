@@ -2,7 +2,8 @@
 and one of Watched Search × job board outcomes, truncation, Covered-Up-To move and block included, and the MySQL
 record store writes each pair as it is recorded, so a Fetch Run cut short before it finishes keeps the pairs
 already done. Derived from these rows, never stored apart: each pair's last success, its history (last tried,
-Covered-Up-To, latest outcome) and each job board's last block, so a restart keeps a board pause (#41).
+Covered-Up-To, latest outcome) and each job board's last block, so a restart keeps a board pause (#41). A Fetch
+Run also records its Job Description backfill (#42), and a blocked one counts as a LinkedIn block.
 
 Runs `MySqlFetchRunStore` against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
@@ -13,7 +14,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from core.fetch_run import PairHistory, PairOutcome
+from core.fetch_run import DescriptionOutcome, PairHistory, PairOutcome
 from db.crud import MySqlFetchRunStore
 from db.models import Base, FetchRun, FetchRunPair
 
@@ -133,3 +134,34 @@ def test_each_boards_last_block_is_the_start_of_the_latest_fetch_run_in_which_a_
     _records(scenario)
 
     assert found == {"before": {}, "after": {"linkedin": datetime(2026, 12, 21, 9, 0)}}
+
+
+def test_a_fetch_runs_job_description_backfill_is_recorded_and_a_blocked_one_is_a_linkedin_block():
+    found = {}
+
+    async def scenario(store):
+        quiet = await store.start(datetime(2026, 12, 20, 9, 0), "scheduled")
+        await store.record_descriptions(quiet, DescriptionOutcome(tried=3, filled=3))
+        found["unblocked"] = await store.last_blocks()
+        blocked = await store.start(datetime(2026, 12, 21, 9, 0), "scheduled")
+        await store.record_descriptions(blocked, DescriptionOutcome(tried=2, filled=1, blocked=True))
+        found["blocked"] = await store.last_blocks()
+        found["pairs"] = await store.pair_histories()
+
+    async def run():
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessionmaker = async_sessionmaker(engine)
+        await scenario(MySqlFetchRunStore(sessionmaker))
+        async with sessionmaker() as db:
+            runs = (await db.execute(select(FetchRun).order_by(FetchRun.id))).scalars().all()
+            found["runs"] = [(r.descriptions_tried, r.descriptions_filled, r.descriptions_blocked) for r in runs]
+        await engine.dispose()
+
+    asyncio.run(run())
+
+    assert found["runs"] == [(3, 3, False), (2, 1, True)]
+    assert found["unblocked"] == {}
+    assert found["blocked"] == {"linkedin": datetime(2026, 12, 21, 9, 0)}
+    assert found["pairs"] == {}
