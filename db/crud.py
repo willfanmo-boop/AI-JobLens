@@ -22,6 +22,8 @@ _UPSERT_FIELDS = (
     "source", "title", "company", "location", "is_remote", "job_type", "job_level",
     "date_posted", "min_amount", "max_amount", "currency", "description",
 )
+# What JobSpy reads from a LinkedIn detail page besides the description
+_DETAIL_PAGE_FIELDS = ("job_type", "job_level", "min_amount", "max_amount", "currency")
 
 
 @dataclass(frozen=True)
@@ -41,8 +43,9 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     Description, and again whenever a save changes its description to a non-empty one. One saved
     without a description (missing, empty or whitespace only, stored as NULL) is kept as 'empty'
     and never indexed, so an empty posting never enters retrieval; a later save that brings its
-    description makes it pending. A later save without a description keeps the stored one and the
-    posting's index_status.
+    description makes it pending. A later save without a description keeps the stored one, the
+    posting's index_status and its other detail-page fields (job type, level, pay): a known LinkedIn
+    Job Posting is saved from its search card only (#40). Its search-card fields are refreshed.
     """
     if not job_dicts:
         return UpsertCounts()
@@ -66,8 +69,11 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
             (Job.description.is_not_distinct_from(new.description), Job.index_status),
             else_="pending",
         )),
-        # a save that could not fetch the description keeps the stored one
-        *[(f, func.coalesce(new[f], Job.description) if f == "description" else new[f]) for f in _UPSERT_FIELDS],
+        # a save without a description (a detail page not read, or skipped for a known LinkedIn Job Posting,
+        # #40) keeps the stored description and the other detail-page fields
+        *[(f, func.coalesce(new.description, Job.description) if f == "description"
+           else case((new.description.is_(None), getattr(Job, f)), else_=new[f]) if f in _DETAIL_PAGE_FIELDS
+           else new[f]) for f in _UPSERT_FIELDS],
     ]
     stmt = (stmt.on_conflict_do_update(index_elements=["job_url"], set_=dict(assignments)) if sqlite
             else stmt.on_duplicate_key_update(assignments))
@@ -76,6 +82,13 @@ async def upsert_jobs(db: AsyncSession, job_dicts: list[dict]) -> UpsertCounts:
     changed = sum(1 for r in rows if r["job_url"] in existing and r["description"] is not None
                   and existing[r["job_url"]] != r["description"])
     return UpsertCounts(saved=len(rows), new=len(rows) - len(existing), changed=changed)
+
+
+async def linkedin_job_urls_with_description(db: AsyncSession) -> set[str]:
+    """The job_urls of the LinkedIn Job Postings saved with a Job Description: the ones whose detail page the
+    LinkedIn scrape skips (#40, `core/linkedin_scrape.py`)."""
+    return set((await db.execute(select(Job.job_url).where(
+        Job.source == "linkedin", Job.description.is_not(None)))).scalars().all())
 
 
 async def get_pending_jobs(db: AsyncSession, limit: int) -> list[Job]:

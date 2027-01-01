@@ -1,0 +1,87 @@
+"""The LinkedIn scrape a Fetch Run uses in place of JobSpy's `scrape_jobs` (#40); Indeed keeps `scrape_jobs`.
+
+`LinkedInScrape` is called with `scrape_jobs`' keyword arguments for one LinkedIn Watched Search, plus two of
+its own, and returns the same DataFrame (`site` column, `attrs["errors"]` and `attrs["warnings"]`), so the
+Fetch Run judges and saves it like any other board. It subclasses `jobspy.linkedin.LinkedIn` (JobSpy 1.5.0)
+and changes three things:
+
+- **Detail-page pacing**: a random pause drawn from `detail_pause_seconds` before each `/jobs/view/{id}`
+  request. JobSpy pauses only between search pages and fetched the 10 detail pages of each with no delay,
+  which is what got every LinkedIn pair blocked (#39).
+- **Known Job Postings skipped**: a Job Posting whose job_url is in `known_job_urls` (a LinkedIn Job Posting
+  already in MySQL with a Job Description, `db.crud.linkedin_job_urls_with_description`) is built from its
+  search card only, with no detail request and no pause. Its description and the other detail-page fields
+  come back empty, and the upsert keeps the stored ones. Accepted cost: an edited LinkedIn Job Description
+  is no longer detected.
+- **Sorted by date**: the guest search is sent with `sortBy=DD`, LinkedIn's date sort. Checked live on
+  2026-12-31, the `seeMoreJobPostings` guest endpoint ignores it: the same query with and without it came
+  back in the same order, not newest first. It is kept in case the endpoint starts honouring it, and
+  nothing may rely on the order. Indeed's GraphQL `sort: DATE` is accepted and ignored too.
+
+Proxies come from one injected `proxy_source`, called once per scrape. There are none today
+(`no_proxies`); a proxy pool can be tried later without touching the Fetch Run. `sleep` and `transport` (a
+`requests` adapter mounted on the scraper's session) are injected so tests run offline.
+"""
+import random
+import time
+from collections.abc import Callable, Collection
+
+import pandas as pd
+from jobspy import column_types
+from jobspy.linkedin import LinkedIn
+from jobspy.model import JobPost, ScraperInput
+from requests.adapters import BaseAdapter
+
+ProxySource = Callable[[], list[str]]
+
+BOARD = "linkedin"
+
+
+def no_proxies() -> list[str]:
+    return []
+
+
+class _PacedLinkedIn(LinkedIn):
+    def __init__(self, known_job_urls: Collection[str], detail_pause: tuple[float, float],
+                 sleep: Callable[[float], None], transport: BaseAdapter | None):
+        super().__init__()
+        self._known, self._detail_pause, self._sleep, self._transport = known_job_urls, detail_pause, sleep, transport
+
+    @property
+    def session(self):
+        return self._session
+
+    @session.setter
+    def session(self, session) -> None:  # set by LinkedIn.scrape
+        if self._transport is not None:
+            session.mount("https://", self._transport)
+        self._session = session
+
+    def _search_params(self) -> dict[str, str | int]:
+        return {**super()._search_params(), "sortBy": "DD"}
+
+    def _fetch_details(self, job_id: str) -> dict[str, object]:
+        if f"{self.base_url}/jobs/view/{job_id}" in self._known:
+            return {}
+        self._sleep(random.uniform(*self._detail_pause))
+        return super()._fetch_details(job_id)
+
+
+class LinkedInScrape:
+    def __init__(self, proxy_source: ProxySource = no_proxies, sleep: Callable[[float], None] = time.sleep,
+                 transport: BaseAdapter | None = None):
+        self._proxy_source, self._sleep, self._transport = proxy_source, sleep, transport
+
+    def __call__(self, *, known_job_urls: Collection[str], detail_pause_seconds: tuple[float, float],
+                 **scrape_jobs_kwargs) -> pd.DataFrame:
+        scraper_input = ScraperInput.model_validate(
+            {**scrape_jobs_kwargs, "site_name": [BOARD], "proxies": self._proxy_source()})
+        scraper = _PacedLinkedIn(known_job_urls, detail_pause_seconds, self._sleep, self._transport)
+        jobs = scraper.scrape(scraper_input)
+        df = pd.DataFrame([job.model_copy(update={"site": BOARD}).model_dump() for job in jobs],
+                          columns=list(JobPost.model_fields))
+        if df.empty:
+            df = df.astype(column_types)
+        df.attrs = {"errors": {BOARD: scraper.error} if scraper.error else {},
+                    "warnings": {BOARD: scraper.warnings} if scraper.warnings else {}}
+        return df

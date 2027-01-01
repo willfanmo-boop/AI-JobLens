@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from db.crud import get_pending_jobs, mark_job_indexed, upsert_jobs
+from db.crud import get_pending_jobs, linkedin_job_urls_with_description, mark_job_indexed, upsert_jobs
 from db.models import Base, Job
 
 URL = "https://jobs.test/1"
@@ -113,3 +113,43 @@ def test_a_later_save_without_a_description_keeps_the_stored_one(jobs_db, indexe
     assert changed == 0
     assert stored == DESCRIPTION
     assert pending == ([] if indexed else [URL])
+
+
+DETAIL_FIELDS = {"job_type": "fulltime", "job_level": "mid-senior level", "min_amount": 90000.0,
+                 "max_amount": 120000.0, "currency": "CAD"}
+
+
+def test_a_later_save_from_the_search_card_only_keeps_the_stored_detail_page_fields(jobs_db):
+    """A known LinkedIn Job Posting is saved from its search card only (#40): no description, no job type,
+    level or pay. What its detail page gave earlier stays; the card's own fields are refreshed."""
+    async def scenario(db):
+        await upsert_jobs(db, [{**_posting(DESCRIPTION), **DETAIL_FIELDS}])
+        await upsert_jobs(db, [{**_posting(), "title": "Senior Backend Engineer"}])
+        return (await db.execute(select(Job))).scalar_one()
+
+    job = jobs_db(scenario)
+
+    assert job.title == "Senior Backend Engineer"
+    assert job.description == DESCRIPTION
+    assert {f: getattr(job, f) for f in DETAIL_FIELDS} == {**DETAIL_FIELDS, "job_level": "senior"}
+
+
+def test_a_later_save_with_a_description_replaces_the_detail_page_fields(jobs_db):
+    async def scenario(db):
+        await upsert_jobs(db, [{**_posting(DESCRIPTION), **DETAIL_FIELDS}])
+        await upsert_jobs(db, [_posting("Build payment services in Go.")])
+        return (await db.execute(select(Job))).scalar_one()
+
+    job = jobs_db(scenario)
+
+    assert {f: getattr(job, f) for f in DETAIL_FIELDS} == dict.fromkeys(DETAIL_FIELDS)
+
+
+def test_the_known_linkedin_job_postings_are_those_saved_with_a_description(jobs_db):
+    """What the LinkedIn scrape skips the detail page of (#40)."""
+    async def scenario(db):
+        await upsert_jobs(db, [_posting(DESCRIPTION, url="https://li.test/1"), _posting(url="https://li.test/2"),
+                               {**_posting(DESCRIPTION, url="https://in.test/3"), "site": "indeed"}])
+        return await linkedin_job_urls_with_description(db)
+
+    assert jobs_db(scenario) == {"https://li.test/1"}

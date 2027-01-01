@@ -10,6 +10,9 @@ boards of one in parallel; a call while a Fetch Run is in progress is refused, a
 until it is over, the failure of one that raises logged and its claim released even when cancelled (#38). A
 failed pair is logged at WARNING and the Fetch Run ends with one summary line, all under one id (#26 style).
 
+A LinkedIn pair is sent the Job Postings already saved with a Job Description and the configured detail-page
+pause, for the paced LinkedIn scrape (#40); other boards get neither.
+
 A call runs a Fetch Run only when one is due (#32): none has run yet, or 24 h have passed since the last one
 started, even a failed one; otherwise it returns `not_due`. A call from the schedule is recorded with trigger
 "scheduled" and is refused while a manual Fetch Run holds the lock.
@@ -21,6 +24,7 @@ import asyncio
 import logging
 import re
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -37,6 +41,7 @@ from tests.graph.fakes import (
     FetchRunStoreDown,
     InMemoryFetchRunStore,
     log_lines,
+    no_known_job_urls,
     scrape_frame,
 )
 
@@ -58,7 +63,8 @@ class FakeIndex:
         return IndexReport(indexed=3, methods={"rule": 3})
 
 
-def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, index=None, milvus=None):
+def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, index=None, milvus=None,
+            known_job_urls=no_known_job_urls):
     events = events if events is not None else []
     store, upsert, index = store or InMemoryFetchRunStore(), upsert or FakeUpsert(), index or FakeIndex()
 
@@ -67,7 +73,7 @@ def _runner(scrape=None, config=CONFIG, events=None, upsert=None, store=None, in
 
     runner = FetchRunner(config, store, FakeEmbedder(), milvus or FakeMilvus(delete_count=2),
                          scrape=scrape or FakeScrape(events=events), upsert=upsert, session_factory=FakeDb,
-                         index=index, pause=pause)
+                         index=index, pause=pause, known_job_urls=known_job_urls)
     return runner, store, upsert, index
 
 
@@ -141,6 +147,39 @@ def test_a_board_error_zero_rows_and_partial_rows_are_not_succeeded_and_partial_
         2, 2, "429 Too Many Requests", False)
     assert {"https://linkedin.test/0", "https://linkedin.test/1"} <= {j["job_url"] for j in upsert.saved}
     assert _outcome(store, "data engineer", "indeed").succeeded
+
+
+def test_a_linkedin_pair_is_sent_its_known_job_postings_and_the_detail_pause_and_indeed_neither():
+    """#40: the LinkedIn scrape skips the detail page of a Job Posting already saved with a Job Description."""
+    scrape = FakeScrape()
+    known = {"https://www.linkedin.com/jobs/view/1"}
+
+    async def known_job_urls(db):
+        assert isinstance(db, FakeDb)
+        return known
+
+    config = replace(CONFIG, detail_pause_seconds={"linkedin": (3.0, 7.0)})
+    runner, _, _, _ = _runner(scrape, config=config, known_job_urls=known_job_urls)
+
+    asyncio.run(runner.run_if_due(NOW))
+
+    by_board = {board: [c for c in scrape.calls if c["site_name"] == [board]] for board in ("linkedin", "indeed")}
+    assert all(c["known_job_urls"] == known and c["detail_pause_seconds"] == (3.0, 7.0)
+               for c in by_board["linkedin"]) and len(by_board["linkedin"]) == 2
+    assert not any({"known_job_urls", "detail_pause_seconds"} & c.keys() for c in by_board["indeed"])
+
+
+def test_a_known_job_postings_lookup_that_raises_fails_only_the_linkedin_pair():
+    async def known_job_urls(db):
+        raise ConnectionError("MySQL is down")
+
+    runner, store, _, _ = _runner(known_job_urls=known_job_urls)
+
+    asyncio.run(runner.run_if_due(NOW))
+
+    failed = _outcome(store, "software engineer", "linkedin")
+    assert not failed.succeeded and "MySQL is down" in failed.error
+    assert _outcome(store, "software engineer", "indeed").succeeded
 
 
 def test_a_scrape_that_raises_fails_only_its_pair_while_the_other_board_succeeds():

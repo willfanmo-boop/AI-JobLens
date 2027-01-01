@@ -18,7 +18,15 @@ from fastapi.testclient import TestClient
 from core.fetch_run import FetchRunner, PairOutcome
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
 from main import app
-from tests.graph.fakes import FakeDb, FakeEmbedder, FakeMilvus, FakeScrape, FakeUpsert, InMemoryFetchRunStore
+from tests.graph.fakes import (
+    FakeDb,
+    FakeEmbedder,
+    FakeMilvus,
+    FakeScrape,
+    FakeUpsert,
+    InMemoryFetchRunStore,
+    no_known_job_urls,
+)
 
 ANON = {"X-Anon-Id": "0b7c3a52-5a8e-4c56-9d1e-3f2a6b1c9e40"}
 
@@ -54,7 +62,8 @@ def boards_app(monkeypatch):
     def setup(scrape=None):
         store = InMemoryFetchRunStore()
         runner = FetchRunner(CONFIG, store, FakeEmbedder(), FakeMilvus(), scrape=scrape or FakeScrape(),
-                             upsert=FakeUpsert(), session_factory=FakeDb, pause=pause)
+                             upsert=FakeUpsert(), session_factory=FakeDb, known_job_urls=no_known_job_urls,
+                             pause=pause)
         monkeypatch.setattr(app.state, "fetch_runner", runner, raising=False)
         monkeypatch.setattr(app.router, "lifespan_context", _no_lifespan)
         client = TestClient(app, headers=ANON)

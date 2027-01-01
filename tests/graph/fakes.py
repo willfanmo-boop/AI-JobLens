@@ -203,6 +203,11 @@ class FakeScrape:
         return result
 
 
+async def no_known_job_urls(db):
+    """Stands in for `db.crud.linkedin_job_urls_with_description`: no LinkedIn Job Posting is known yet."""
+    return set()
+
+
 class InMemoryFetchRunStore:
     def __init__(self):
         self.runs, self.pairs = {}, []

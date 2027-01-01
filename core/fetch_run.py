@@ -1,4 +1,4 @@
-"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35, #37).
+"""Fetch Run: one pass over every Watched Search on every job board it names (#28, #31, #32, #35, #37, #40).
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` is "run a Fetch Run if one is due at `now`"
 and returns whether it ran and, if so, each Watched Search × job board outcome. A Fetch Run is due 24 h
@@ -20,6 +20,11 @@ that raises, so the next tick still comes.
 A Fetch Run:
 - runs the Watched Searches one after another, with a random pause drawn from the configured range
   between two of them, and the boards of one Watched Search in parallel (one JobSpy call per board);
+- scrapes LinkedIn with the paced LinkedIn scrape (`core/linkedin_scrape.py`, #40), other boards with
+  JobSpy's `scrape_jobs` (`scrape_job_board`). A LinkedIn pair is sent the job_urls of the LinkedIn Job
+  Postings already saved with a Job Description, read from MySQL just before it is scraped, whose detail
+  pages it skips, and the configured pause before each other detail page. A lookup that raises fails only
+  that pair, like a scrape that raises;
 - gives each Watched Search × job board its own look-back, sent as JobSpy's `hours_old`: back to the
   start of the last Fetch Run in which that pair succeeded, plus a 24 h buffer for Job Postings published
   while that Fetch Run was in progress, clamped to at least 48 h (a daily Fetch Run tolerates a missed
@@ -61,8 +66,8 @@ returns status `in_progress`, `start` returns False), never queued. A Fetch Run 
 call yields, so a second call straight after is refused too. One uvicorn worker is assumed, as
 everywhere else.
 
-Every collaborator is injected (scrape, record store, upsert and its session factory, indexer,
-embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
+Every collaborator is injected (scrape, record store, upsert and its session factory, the known LinkedIn
+Job Postings lookup, indexer, embedder, Milvus, pause, config), so tests drive the whole Fetch Run offline.
 """
 import asyncio
 import logging
@@ -79,10 +84,11 @@ from pymilvus import MilvusClient
 
 from core.embedding import Embedder
 from core.job_posting_store import index_and_expire, save_job_postings, to_job_dicts
+from core.linkedin_scrape import LinkedInScrape
 from core.logging_config import elapsed_ms, request_id_var, truncate
 from core.rag.job_indexer import EXPIRY_DAYS, index_pending_jobs
-from core.watched_search_config import WatchedSearch, WatchedSearchConfig
-from db.crud import UpsertCounts, upsert_jobs
+from core.watched_search_config import DETAIL_PAGE_BOARDS, WatchedSearch, WatchedSearchConfig
+from db.crud import UpsertCounts, linkedin_job_urls_with_description, upsert_jobs
 from db.session import AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
@@ -109,6 +115,16 @@ def look_back_hours(now: datetime, last_success: datetime | None) -> int:
         return int(MAX_LOOK_BACK / timedelta(hours=1))
     look_back = min(max(now - last_success + LOOK_BACK_BUFFER, MIN_LOOK_BACK), MAX_LOOK_BACK)
     return math.ceil(look_back / timedelta(hours=1))
+
+
+_linkedin_scrape = LinkedInScrape()
+
+
+def scrape_job_board(*, site_name: list[str], **kwargs):
+    """JobSpy's `scrape_jobs` for one job board, or the paced LinkedIn scrape for LinkedIn (#40)."""
+    if site_name == ["linkedin"]:
+        return _linkedin_scrape(**kwargs)
+    return scrape_jobs(site_name=site_name, **kwargs)
 
 
 def _with_error(error: str | None, stage: str, e: Exception) -> str:
@@ -177,10 +193,12 @@ class _Scraped:
 
 class FetchRunner:
     def __init__(self, config: WatchedSearchConfig, store: FetchRunStore, embedder: Embedder,
-                 milvus: MilvusClient, *, scrape=scrape_jobs, upsert=upsert_jobs,
-                 session_factory=AsyncSessionLocal, index=index_pending_jobs, pause=asyncio.sleep):
+                 milvus: MilvusClient, *, scrape=scrape_job_board, upsert=upsert_jobs,
+                 session_factory=AsyncSessionLocal, index=index_pending_jobs, pause=asyncio.sleep,
+                 known_job_urls=linkedin_job_urls_with_description):
         self._config, self._store, self._embedder, self._milvus = config, store, embedder, milvus
         self._scrape, self._upsert, self._session_factory = scrape, upsert, session_factory
+        self._known_job_urls = known_job_urls
         self._index, self._pause = index, pause
         self._in_progress = False
         self._background: asyncio.Task | None = None  # held so the running task is not garbage-collected
@@ -312,16 +330,25 @@ class FetchRunner:
 
     async def _scrape_pair(self, search: WatchedSearch, board: str, look_back: int, wanted: int) -> _Scraped:
         try:
+            detail_pages = await self._detail_page_arguments(board)
             df = await asyncio.to_thread(
                 self._scrape, site_name=[board], search_term=search.search_term, location=search.location,
                 results_wanted=wanted, hours_old=look_back, country_indeed=self._config.indeed_country,
-                fetch_description=True)
+                fetch_description=True, **detail_pages)
         except Exception as e:
             return _Scraped([], _with_error(None, "", e), 0, raised=True)
         attrs = df.attrs or {}
         error = (attrs.get("errors") or {}).get(board)
         warnings = sum(len(w) for w in (attrs.get("warnings") or {}).values())
         return _Scraped(to_job_dicts(df) if not df.empty else [], str(error) if error else None, warnings)
+
+    async def _detail_page_arguments(self, board: str) -> dict:
+        """For LinkedIn, the Job Postings whose detail page is skipped and the pause before each other one."""
+        if board not in DETAIL_PAGE_BOARDS:
+            return {}
+        async with self._session_factory() as db:
+            known = await self._known_job_urls(db)
+        return {"known_job_urls": known, "detail_pause_seconds": self._config.detail_pause_seconds[board]}
 
     @staticmethod
     def _log_pair(o: PairOutcome, raised: bool) -> None:

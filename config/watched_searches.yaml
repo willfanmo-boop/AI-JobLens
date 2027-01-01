@@ -7,7 +7,7 @@
 daily_quota: 25
 
 # The most one Watched Search x job board requests, however long the look-back. LinkedIn throttles
-# early (JobSpy fetches each description page with no delay), so its cap is lower.
+# early, so its cap is lower.
 board_caps:
   linkedin: 100
   indeed: 300
@@ -17,6 +17,12 @@ board_caps:
 pause_seconds:
   min: 15
   max: 30
+
+# A random pause from this range (seconds) before each LinkedIn detail page (the Job Description page), as
+# JobSpy already pauses between search pages. A LinkedIn Job Posting already saved with a Job Description
+# is not fetched again. Only LinkedIn fetches detail pages one by one.
+detail_pause_seconds:
+  linkedin: {min: 3, max: 7}
 
 # The country Indeed searches in.
 indeed_country: Canada
