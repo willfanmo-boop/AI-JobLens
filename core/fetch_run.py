@@ -3,6 +3,7 @@
 
 `FetchRunner` has two ways in. `run_if_due(now, trigger)` runs a Fetch Run over the pairs due at `now` and
 returns each pair's outcome, or status `not_due` when none is (no Fetch Run is recorded, nothing is indexed).
+Both ways in fetch the same pairs.
 `start(now, trigger)` is the manual Fetch Run (below). `in_progress` says whether a Fetch Run is in flight.
 
 Which pairs a Fetch Run fetches (#41), all derived from the Fetch Run records (`FetchRunStore.pair_histories`,
@@ -13,10 +14,10 @@ Which pairs a Fetch Run fetches (#41), all derived from the Fetch Run records (`
 - per job board, the due pairs that waited longest (last tried earliest, never tried first, then config
   order) are taken, at most that board's `pairs_per_fetch_run` (2 LinkedIn, 4 Indeed). The first Fetch
   Runs after deploy therefore drain the 14 never-succeeded LinkedIn pairs 2 at a time;
-- a **board pause**: a pair on a board with a `block_pause` (LinkedIn, 2 h) whose error carries HTTP 429 is
-  recorded `blocked`, ends that board's turn in its Fetch Run (the pair fails; its rows are saved), and no
-  pair on that board is fetched until the pause has passed since the start of that Fetch Run. Other boards
-  are unaffected. Nothing is retried within a Fetch Run.
+- a **board pause**: a pair whose board error carries HTTP 429 is recorded `blocked`, on any board. On a
+  board with a `block_pause` (LinkedIn, 2 h) it also ends that board's turn in its Fetch Run (the pair
+  fails; its rows are saved), and no pair on that board is fetched until the pause has passed since the
+  start of that Fetch Run. Boards without one (Indeed) carry on. Nothing is retried within a Fetch Run.
 Due-ness and pauses are compared with `TICK_SLACK` to spare, so a tick a few seconds early (MySQL keeps whole
 seconds) does not put a pair off by a whole `SCHEDULE_INTERVAL`.
 
@@ -70,8 +71,9 @@ A Fetch Run:
   pair with the board's error, and one summary line that also counts JobSpy's `attrs["warnings"]`.
 
 `FetchRunner.start(now, trigger)` starts a manual Fetch Run (#34) in the background and returns at once; one
-that raises is logged with its traceback under the caller's id. It takes the pairs that waited longest, due or
-not, under the same per-board caps and board pauses, so it never fetches every pair at once. `in_progress`
+that raises is logged with its traceback under the caller's id. It is the next Fetch Run, brought forward: the
+same due pairs, per-board caps and board pauses, so it never fetches every pair at once nor a pair before its
+refresh interval (with none due it logs so at INFO and records nothing). `in_progress`
 turns False only once a Fetch Run is over (#38): each way in releases its claim last, in a `finally`, so a
 caller waiting on it finds a manual Fetch Run's failure already logged, and a cancelled Fetch Run releases it
 too. Who may call it is decided at the route: `POST /jobs/fetch` is admin only (#33, `api.deps.require_admin`).
@@ -252,7 +254,7 @@ class FetchRunner:
         if not self._claim():
             return FetchRunResult("in_progress")
         try:
-            outcomes = await self._run_under_one_id(now, trigger, due_only=True)
+            outcomes = await self._run_under_one_id(now, trigger)
             return FetchRunResult("not_due") if outcomes is None else FetchRunResult("ran", outcomes)
         finally:
             self._in_progress = False
@@ -266,8 +268,7 @@ class FetchRunner:
                             stale=last is None or now - last > STALE_AFTER) for board in self._boards()]
 
     def start(self, now: datetime, trigger: Trigger = "manual") -> bool:
-        """Start a Fetch Run over the longest-waiting pairs, due or not, in the background; False when one is
-        in progress."""
+        """Start a Fetch Run over the pairs due at `now` in the background; False when one is in progress."""
         if not self._claim():
             return False
         self._background = asyncio.create_task(self._run_in_background(now, trigger))
@@ -285,26 +286,25 @@ class FetchRunner:
 
     async def _run_in_background(self, now: datetime, trigger: Trigger) -> None:
         try:
-            await self._run_under_one_id(now, trigger, due_only=False)
+            await self._run_under_one_id(now, trigger)
         except Exception:
             logger.exception("Fetch Run failed")
         finally:
             self._in_progress = False  # last: once it reads False, the failure is in the log (#38)
 
-    async def _run_under_one_id(self, now: datetime, trigger: Trigger, due_only: bool
-                                ) -> tuple[PairOutcome, ...] | None:
+    async def _run_under_one_id(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...] | None:
         # a scheduled Fetch Run has no request: give its log lines an id of their own
         current = request_id_var.get()
         token = request_id_var.set(current if current != "-" else uuid.uuid4().hex[:6])
         try:
-            return await self._run(now, trigger, due_only)
+            return await self._run(now, trigger)
         finally:
             request_id_var.reset(token)
 
-    def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], blocks: dict[str, datetime],
-              due_only: bool) -> dict[str, list[_Pick]]:
-        """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the
-        longest-waiting (due ones only when `due_only`), at most the board's `pairs_per_fetch_run`."""
+    def _pick(self, now: datetime, histories: dict[PairKey, PairHistory], blocks: dict[str, datetime]
+              ) -> dict[str, list[_Pick]]:
+        """Per job board, the pairs this Fetch Run fetches: none while the board is paused, else the due ones
+        that waited longest, at most the board's `pairs_per_fetch_run`."""
         picks: dict[str, list[_Pick]] = {}
         for board in self._boards():
             pause = self._config.block_pause.get(board)
@@ -316,23 +316,23 @@ class FetchRunner:
             interval = self._config.refresh_interval[board]
             candidates = [_Pick(s, histories.get((s.search_term, s.location, board)))
                           for s in self._config.watched_searches if board in s.boards]
-            if due_only:
-                candidates = [c for c in candidates
-                              if c.history is None or now + TICK_SLACK >= c.history.last_tried + interval]
+            candidates = [c for c in candidates
+                          if c.history is None or now + TICK_SLACK >= c.history.last_tried + interval]
             # stable: equal waits keep config order
             candidates.sort(key=lambda c: c.history.last_tried if c.history else datetime.min)
             if taken := candidates[:self._config.pairs_per_fetch_run[board]]:
                 picks[board] = taken
         return picks
 
-    async def _run(self, now: datetime, trigger: Trigger, due_only: bool) -> tuple[PairOutcome, ...] | None:
+    async def _run(self, now: datetime, trigger: Trigger) -> tuple[PairOutcome, ...] | None:
         started = time.perf_counter()
-        picks = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks(), due_only)
-        if due_only and not picks:
-            logger.debug("Fetch Run not due: no Watched Search is due on any job board")
+        picks = self._pick(now, await self._store.pair_histories(), await self._store.last_blocks())
+        if not picks:  # a scheduled one every tick in between, so only a manual one at INFO
+            logger.log(logging.INFO if trigger == "manual" else logging.DEBUG,
+                       "Fetch Run not due: no Watched Search is due on any unpaused job board")
             return None
         logger.info("Fetch Run started: trigger=%s, %d pairs (%s)", trigger, sum(map(len, picks.values())),
-                    ", ".join(f"{board} {len(p)}" for board, p in picks.items()) or "none")
+                    ", ".join(f"{board} {len(p)}" for board, p in picks.items()))
         run_id = await self._store.start(now, trigger)
         outcomes: list[PairOutcome] = []
         warnings = 0

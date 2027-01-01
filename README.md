@@ -64,7 +64,7 @@ uv run python -m scripts.grant_admin you@example.com   # exits non-zero if no us
 
 The jobs page shows **Run Fetch Run now** only to an admin. To everyone it shows, per job board, when that board last succeeded, with a warning when that is more than 24 hours ago (or it never has): JobSpy does not raise when a board blocks it, so a blocked board would otherwise go stale silently.
 
-To run one now, and then ask something (a manual Fetch Run takes the Watched Searches that waited longest, due or not, under the same per-board limits and LinkedIn pause):
+To run the next Fetch Run now instead of at the next tick, and then ask something (a manual Fetch Run takes the same due Watched Searches under the same per-board limits and LinkedIn pause, so with nothing due it fetches nothing):
 
 ```bash
 # log in as an admin, then run a manual Fetch Run in the background
@@ -114,7 +114,7 @@ Most endpoints need an Identity: `Authorization: Bearer <token>` (registered use
 | `/chat/sessions` | DELETE | Delete all sessions for the current Identity |
 | `/chat/{session_id}/history` | GET | Session history |
 | `/chat/{session_id}` | DELETE | Delete one session |
-| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape the Watched Searches in `config/watched_searches.yaml` that waited longest on each job board (at most 2 LinkedIn, 4 Indeed; none on a paused board) with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
+| `/jobs/fetch` | POST | Start a manual Fetch Run in the background: scrape the Watched Searches in `config/watched_searches.yaml` that are due on each job board, longest-waiting first (at most 2 LinkedIn, 4 Indeed; none on a paused board) with [JobSpy](https://github.com/speedyapply/JobSpy) and index new or changed Job Postings. No body; admin only (403 otherwise); 202, or 409 "Fetch Run in progress" while one runs (not queued) |
 | `/jobs/boards` | GET | Per job board, the start of its last successful Fetch Run (`last_success`, null if never) and whether that is more than 24 h ago (`stale`), plus whether a Fetch Run is in progress (`in_progress`) |
 | `/jobs` | GET | List Job Postings (paginated, filterable) |
 | `/resume/upload` | POST | Upload a Resume File; processed in the background (202) |

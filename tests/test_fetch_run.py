@@ -1,7 +1,7 @@
-"""Pins the Fetch Run (#31, #35, #37, #38, #40, #41; ADR 0006): every 30 min a Fetch Run fetches the Watched
+"""Pins the Fetch Run (#31, #32, #35, #37, #38, #40, #41; ADR 0006): every 30 min a Fetch Run fetches the Watched
 Search × job board pairs that are due, 12 h after each was last tried whether or not it succeeded, longest-waiting
 first and at most 2 LinkedIn and 4 Indeed pairs; with none due it returns `not_due` and records nothing. A manual
-Fetch Run takes the longest-waiting pairs, due or not, under the same caps and board pause. A LinkedIn 429 ends
+Fetch Run is the next one brought forward: the same due pairs, caps and board pause. A LinkedIn 429 ends
 LinkedIn's turn in that Fetch Run and pauses every LinkedIn pair for 2 h, derived from the records so a restart
 keeps it; Indeed is unaffected.
 
@@ -54,6 +54,10 @@ CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("software engineer", "Canada", ("linkedin", "indeed")),
                       WatchedSearch("data engineer", "Canada", ("linkedin", "indeed"))),
     daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(15.0, 30.0))
+# 14 Watched Searches on both boards, as shipped
+FOURTEEN = WatchedSearchConfig(
+    tuple(WatchedSearch(f"role {i:02d}", "Canada", ("linkedin", "indeed")) for i in range(14)),
+    daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(0, 0))
 
 
 class FakeIndex:
@@ -331,10 +335,8 @@ def test_saved_job_postings_are_indexed_and_expired_job_postings_removed_once_pe
 
 def test_the_pairs_of_one_board_run_one_after_another_with_a_pause_from_the_configured_range_between_them():
     events = []
-    config = replace(FOURTEEN, watched_searches=FOURTEEN.watched_searches[:3], pause_seconds=(15.0, 30.0),
-                     refresh_interval={"linkedin": timedelta(hours=12), "indeed": timedelta(hours=12)},
-                     pairs_per_fetch_run={"linkedin": 1, "indeed": 3})
-    config = replace(config, watched_searches=tuple(replace(s, boards=("indeed",)) for s in config.watched_searches))
+    config = replace(FOURTEEN, pause_seconds=(15.0, 30.0), pairs_per_fetch_run={"indeed": 3},
+                     watched_searches=tuple(replace(w, boards=("indeed",)) for w in FOURTEEN.watched_searches[:3]))
     runner, _, _, _ = _runner(FakeScrape(events=events), config=config, events=events)
 
     asyncio.run(runner.run_if_due(NOW))
@@ -472,11 +474,8 @@ def test_a_pair_looks_back_to_its_covered_up_to_plus_a_12h_buffer():
 
 
 def test_there_is_no_minimum_look_back_and_at_least_one_search_page_is_requested():
-    scrape = FakeScrape()
-    runner, _, _, _ = _runner(scrape, config=ONE_SEARCH)
-    asyncio.run(runner.run_if_due(NOW - timedelta(hours=2)))
-
-    _manual_at(runner, NOW)
+    every_2h = replace(ONE_SEARCH, refresh_interval={"linkedin": timedelta(hours=2), "indeed": timedelta(hours=2)})
+    scrape = _run_at(NOW - timedelta(hours=2), NOW, config=every_2h)
 
     # 2 h + 12 h = 14 h: 25 × 14 // 24 = 14 Job Postings
     assert _sent(scrape, since=2) == {("linkedin", 14, 14), ("indeed", 14, 14)}
@@ -618,9 +617,6 @@ def test_a_pair_is_recorded_as_soon_as_it_finishes_so_an_interrupted_fetch_run_k
 
 
 # ── Which pairs a Fetch Run fetches (#41) ─────────────────────────────────────────────────────────────────
-FOURTEEN = WatchedSearchConfig(
-    tuple(WatchedSearch(f"role {i:02d}", "Canada", ("linkedin", "indeed")) for i in range(14)),
-    daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(0, 0))
 
 
 def _fetched(scrape, since=0):
@@ -771,14 +767,24 @@ def test_an_indeed_429_does_not_pause_indeed():
     assert _outcome(store, "role 00", "indeed").blocked
 
 
-def test_a_manual_fetch_run_takes_the_longest_waiting_pairs_under_the_same_caps_and_pause():
+def test_a_manual_fetch_run_takes_the_due_pairs_under_the_same_caps_and_pause():
     scrape = FakeScrape({("role 00", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)})
-    runner, store, _, _ = _runner(scrape, config=FOURTEEN)
-    asyncio.run(runner.run_if_due(NOW))  # LinkedIn blocked: paused until NOW + 2 h
+    runner, store, _, _ = _runner(scrape, config=replace(FOURTEEN, watched_searches=FOURTEEN.watched_searches[:1]))
+    asyncio.run(runner.run_if_due(NOW))  # both pairs tried; LinkedIn blocked: paused until NOW + 2 h
 
-    _manual_at(runner, NOW + timedelta(minutes=1))  # nothing is due yet; a manual Fetch Run goes anyway
+    _manual_at(runner, NOW + timedelta(hours=1))  # nothing due: nothing fetched, no Fetch Run recorded
+    assert len(scrape.calls) == 2 and len(store.runs) == 1
+
+    _manual_at(runner, NOW + timedelta(hours=12))  # both due again, LinkedIn no longer paused
+    assert _fetched(scrape, since=2) == [("role 00", "indeed"), ("role 00", "linkedin")]
+    assert [run["trigger"] for run in store.runs.values()] == ["scheduled", "manual"]
+
+
+def test_a_manual_fetch_run_takes_at_most_the_per_fetch_run_cap_and_skips_a_paused_board():
+    scrape = FakeScrape({("role 00", "linkedin"): scrape_frame("linkedin", rows=0, error=BLOCKED_429)})
+    runner, _, _, _ = _runner(scrape, config=FOURTEEN)
+    asyncio.run(runner.run_if_due(NOW))
+
+    _manual_at(runner, NOW + timedelta(minutes=1))
 
     assert _fetched(scrape, since=5) == [(f"role {i:02d}", "indeed") for i in range(4, 8)]
-    _manual_at(runner, NOW + timedelta(hours=2))
-    assert [t for t, b in _fetched(scrape, since=9) if b == "linkedin"] == ["role 01", "role 02"]
-    assert [run["trigger"] for run in store.runs.values()] == ["scheduled", "manual", "manual"]

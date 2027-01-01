@@ -18,12 +18,12 @@
                 job_type, job_level, date_posted (YYYY-MM-DD),
                 min_amount, max_amount, currency }
     • POST {apiBase}/jobs/fetch
-        no body: starts a Fetch Run over the Watched Searches in the background
+        no body: starts the next Fetch Run (the due Watched Searches) now, in the background
         returns: 202 { message } when started, 409 { detail: "Fetch Run in progress" } when one is running,
         403 for anyone but an admin (the button is shown only when the signed-in user's role is "admin")
     • GET  {apiBase}/jobs/boards
         returns: { boards: [{ board, last_success (ISO datetime | null), stale }], in_progress }
-        one "last updated" line per job board; a stale board (last success > 48 h ago, or never) gets a warning
+        one "last updated" line per job board; a stale board (last success > 24 h ago, or never) gets a warning
   ----------------------------------------------------------------------------
   用户登录 / 注册(本次新增):所有接口与数据格式集中写在 auth.js 顶部注释,
   另见项目根目录 API_CONTRACT.md。本页新增/改动:
@@ -281,7 +281,7 @@
                 </button>
               </sc-if>
             </div>
-            <!-- When each job board last succeeded (#36); a stale board (> 48 h, or never) gets a warning -->
+            <!-- When each job board last succeeded (#36); a stale board (> 24 h, or never) gets a warning -->
             <sc-if value="{{ hasBoards }}" hint-placeholder-val="{{ false }}">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 12px;font-size:12px;">
                 <sc-for list="{{ boardStatuses }}" as="b" hint-placeholder-count="2">
@@ -709,7 +709,7 @@ class Component extends DCLogic {
       // 请求：无参数，带上 Identity（window.Auth.headers()）
       // 响应：{ boards: [ { board, last_success, stale }, ... ], in_progress }
       //   last_success  该 board 最近一次成功的 Fetch Run 的开始时间（ISO，服务器本地时间）；从未成功为 null
-      //   stale         last_success 超过 48 小时或从未成功 → 显示警告
+      //   stale         last_success 超过 24 小时或从未成功 → 显示警告
       //   in_progress   是否有 Fetch Run 正在运行
       //
       // 前端用途：职位列表上方每个 board 一行 "last updated"；Fetch Run 运行期间每 15 秒重新读取，
@@ -742,7 +742,7 @@ class Component extends DCLogic {
     this.setState({ fetching: true });
     try {
       // ═══════════════════════════════════════════════════════════════════════
-      // 【接口 3/4】POST /jobs/fetch  ── 立即开始一次 Fetch Run（遍历全部 Watched Searches）
+      // 【接口 3/4】POST /jobs/fetch  ── 立即开始下一次 Fetch Run（只取到期的 Watched Searches）
       // ───────────────────────────────────────────────────────────────────────
       // 无请求体：抓什么由 config/watched_searches.yaml 决定，Fetch Run 在后台运行。
       // 响应：202 { message }  已开始；409 { detail: "Fetch Run in progress" }  已有一次在运行（不排队）；

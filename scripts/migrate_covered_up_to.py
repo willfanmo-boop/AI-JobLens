@@ -4,8 +4,11 @@
 - backfills them on the rows recorded before: truncated = succeeded and returned >= requested; at the board
   cap = truncated and requested >= that board's cap in `config/watched_searches.yaml`; Covered-Up-To moved =
   succeeded and (not truncated or at the board cap); blocked = the error carries HTTP 429
-Idempotent: only columns still missing are added and backfilled. Run it before starting the app on a database
-made before #41: the app's create_all does not add columns to an existing table.
+Idempotent: only missing columns are added, and the backfill runs every time, since MySQL commits each ALTER
+on its own and a run that failed half-way must still be finished by the next. It only ever sets a flag that the
+rules the app records with imply (board caps as configured today), so rows the app wrote keep theirs. Run it
+before starting the app on a database made before #41: the app's create_all does not add columns to an existing
+table.
 
     uv run python -m scripts.migrate_covered_up_to
 """
@@ -30,20 +33,18 @@ async def main() -> None:
         for name in added:
             await conn.execute(text(f"ALTER TABLE fetch_run_pairs ADD COLUMN {name} TINYINT(1) NOT NULL DEFAULT 0"))
             print(f"added fetch_run_pairs.{name}")
-        if "truncated" in added:
-            await conn.execute(text("UPDATE fetch_run_pairs SET truncated = 1 "
-                                    "WHERE succeeded AND returned >= requested"))
-        if "truncated_at_board_cap" in added:
-            for board, cap in caps.items():
-                await conn.execute(text("UPDATE fetch_run_pairs SET truncated_at_board_cap = 1 "
-                                        "WHERE truncated AND board = :board AND requested >= :cap"),
-                                   {"board": board, "cap": cap})
-        if "moved_covered_up_to" in added:
-            await conn.execute(text("UPDATE fetch_run_pairs SET moved_covered_up_to = 1 "
-                                    "WHERE succeeded AND (NOT truncated OR truncated_at_board_cap)"))
-        if "blocked" in added:
-            await conn.execute(text("UPDATE fetch_run_pairs SET blocked = 1 WHERE error LIKE :blocked"),
-                               {"blocked": f"%{BLOCKED}%"})
+        # the rules of core.fetch_run.FetchRunner._fetch_pair, in SQL
+        await conn.execute(text("UPDATE fetch_run_pairs SET truncated = 1 WHERE succeeded AND returned >= requested"
+                                " AND NOT truncated"))
+        for board, cap in caps.items():
+            await conn.execute(text("UPDATE fetch_run_pairs SET truncated_at_board_cap = 1 "
+                                    "WHERE truncated AND board = :board AND requested >= :cap "
+                                    "AND NOT truncated_at_board_cap"), {"board": board, "cap": cap})
+        await conn.execute(text("UPDATE fetch_run_pairs SET moved_covered_up_to = 1 "
+                                "WHERE succeeded AND (NOT truncated OR truncated_at_board_cap) "
+                                "AND NOT moved_covered_up_to"))
+        await conn.execute(text("UPDATE fetch_run_pairs SET blocked = 1 WHERE error LIKE :blocked AND NOT blocked"),
+                           {"blocked": f"%{BLOCKED}%"})
         rows = (await conn.execute(text(
             "SELECT board, SUM(succeeded), SUM(truncated), SUM(truncated_at_board_cap), SUM(moved_covered_up_to), "
             "SUM(blocked), COUNT(*) FROM fetch_run_pairs GROUP BY board"))).all()

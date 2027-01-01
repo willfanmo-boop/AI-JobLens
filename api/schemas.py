@@ -39,7 +39,7 @@ class FetchRunStarted(BaseModel):
 class BoardStatusRecord(BaseModel):
     board: str
     last_success: datetime | None  # start of the latest Fetch Run in which the board succeeded
-    stale: bool                    # last success more than 48 h ago, or never
+    stale: bool                    # last success more than 24 h ago, or never
 
 
 class BoardStatusResponse(BaseModel):

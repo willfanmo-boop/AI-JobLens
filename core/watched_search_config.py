@@ -117,7 +117,7 @@ def load_watched_search_config(path: Path = _CONFIG_PATH) -> WatchedSearchConfig
         raise ValueError(f"{path}: detail_pause_seconds needs a range for {unpaced}")
     if no_detail_pages := [b for b in detail_pauses if b not in DETAIL_PAGE_BOARDS]:
         raise ValueError(f"{path}: detail_pause_seconds names boards without detail pages: {no_detail_pages}")
-    hours = timedelta(hours=1)
+    one_hour = timedelta(hours=1)
     refresh = _per_board(raw.get("refresh_interval_hours"), "refresh_interval_hours", caps, path, required=True)
     per_run = _per_board(raw.get("pairs_per_fetch_run"), "pairs_per_fetch_run", caps, path, required=True)
     if fractional := [b for b, v in per_run.items() if v != int(v)]:
@@ -125,6 +125,6 @@ def load_watched_search_config(path: Path = _CONFIG_PATH) -> WatchedSearchConfig
     block = _per_board(raw.get("block_pause_hours"), "block_pause_hours", caps, path, required=False)
     return WatchedSearchConfig(
         searches, quota, caps, pause, detail_pauses, str(raw.get("indeed_country") or "Canada"),
-        refresh_interval={b: v * hours for b, v in refresh.items()},
+        refresh_interval={b: v * one_hour for b, v in refresh.items()},
         pairs_per_fetch_run={b: int(v) for b, v in per_run.items()},
-        block_pause={b: v * hours for b, v in block.items()})
+        block_pause={b: v * one_hour for b, v in block.items()})
