@@ -14,10 +14,10 @@ detail-page fields and makes it pending; a Job Posting that has a description by
 Runs the real upsert against an in-memory SQLite database in place of MySQL, so it needs no services.
 """
 import asyncio
-from datetime import date
+from datetime import date, datetime
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from db.crud import (
@@ -201,6 +201,10 @@ def test_the_backfill_picks_at_most_the_limit_of_linkedin_job_postings_without_a
             _dated("https://www.linkedin.com/jobs/view/has", date(2026, 12, 20), DESCRIPTION),
             _dated("https://indeed.test/none", date(2026, 12, 20), site="indeed"),
         ])
+        await upsert_jobs(db, [_dated("https://www.linkedin.com/jobs/view/undated-old", None)])
+        await db.execute(update(Job).where(Job.job_url.endswith("undated-old"))
+                         .values(created_at=datetime(2026, 11, 1, 12, 0)))
+        await db.commit()
         return (await linkedin_job_urls_without_description(db, 3, SINCE),
                 await linkedin_job_urls_without_description(db, 100, SINCE))
 

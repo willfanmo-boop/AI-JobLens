@@ -18,6 +18,7 @@ from core.linkedin_scrape import DetailPages
 from core.rag.job_indexer import EXPIRY_DAYS, IndexReport
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
 from tests.graph.fakes import (
+    BLOCKED_429,
     FakeDb,
     FakeEmbedder,
     FakeMilvus,
@@ -29,7 +30,6 @@ from tests.graph.fakes import (
 )
 
 NOW = datetime(2026, 12, 27, 9, 0)
-BLOCKED_429 = "response status code 429 (blocked: use a proxy)"  # JobSpy's check_status message
 CONFIG = WatchedSearchConfig(
     watched_searches=(WatchedSearch("software engineer", "Canada", ("linkedin", "indeed")),),
     daily_quota=25, board_caps={"linkedin": 100, "indeed": 300}, pause_seconds=(0, 0),

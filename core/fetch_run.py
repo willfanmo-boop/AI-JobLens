@@ -422,7 +422,7 @@ class FetchRunner:
         try:
             async with self._session_factory() as db:
                 urls = await self._find_missing_descriptions(db, DESCRIPTIONS_PER_FETCH_RUN,
-                                                             (now - MAX_LOOK_BACK).date())
+                                                             (now - timedelta(days=EXPIRY_DAYS)).date())
             if not urls:
                 return
             pages = await asyncio.to_thread(self._scrape.descriptions, job_urls=urls,

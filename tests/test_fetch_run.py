@@ -35,6 +35,7 @@ from core.fetch_run import FetchRunner, PairOutcome
 from core.rag.job_indexer import EXPIRY_DAYS, IndexReport
 from core.watched_search_config import WatchedSearch, WatchedSearchConfig
 from tests.graph.fakes import (
+    BLOCKED_429,
     FakeDb,
     FakeEmbedder,
     FakeMilvus,
@@ -726,7 +727,6 @@ def test_a_scheduled_call_is_refused_while_a_manual_fetch_run_holds_the_lock():
 
 
 # ── Board pause after a block (#41) ───────────────────────────────────────────────────────────────────────
-BLOCKED_429 = "response status code 429 (blocked: use a proxy)"  # JobSpy's check_status message
 
 
 def test_a_linkedin_429_ends_linkedins_turn_and_indeed_carries_on():

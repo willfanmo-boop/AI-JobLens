@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 from langchain_core.messages import messages_to_dict
-from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy import and_, case, delete, func, select, update
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -90,11 +90,12 @@ async def linkedin_job_urls_with_description(db: AsyncSession) -> set[str]:
 
 async def linkedin_job_urls_without_description(db: AsyncSession, limit: int, posted_since: date) -> list[str]:
     """At most `limit` job_urls, picked at random, of the LinkedIn Job Postings saved without a Job Description
-    and posted on or after `posted_since` (or with no posting date): the ones a Fetch Run fetches the detail
-    page of (#42). Random, so a detail page that never reads (a closed job) cannot hold the others back."""
+    and posted on or after `posted_since` (with no posting date, scraped on or after it, as the indexer dates
+    it): the ones a Fetch Run fetches the detail page of (#42). Random, so a detail page that never reads (a
+    listing LinkedIn took down) cannot hold the others back."""
     urls = (await db.execute(select(Job.job_url).where(
         Job.source == "linkedin", Job.description.is_(None),
-        or_(Job.date_posted.is_(None), Job.date_posted >= posted_since)))).scalars().all()
+        func.coalesce(Job.date_posted, func.date(Job.created_at)) >= posted_since))).scalars().all()
     return random.sample(list(urls), min(limit, len(urls)))
 
 

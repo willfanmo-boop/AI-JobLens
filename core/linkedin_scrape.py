@@ -16,7 +16,7 @@ and changes three things:
 - **Detail pages on their own** (#42): `descriptions(job_urls=…, detail_pause_seconds=…)` reads the detail
   page of each given LinkedIn Job Posting, with the same pause before each, for the Job Description backfill
   of a Fetch Run. It stops at the first page answered with HTTP 429 and reports it as `error`, as the search
-  reports a blocked search page; any other unreadable page (closed, redirected) is counted in `warnings` and
+  reports a blocked search page; any other unreadable page (taken down, redirected) is counted in `warnings` and
   the fetch goes on. Each page read comes back as its job_url and detail-page fields, shaped as `scrape_jobs`
   rows carry them.
 - **Sorted by date**: the guest search is sent with `sortBy=DD`, LinkedIn's date sort. Checked live on

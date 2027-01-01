@@ -175,6 +175,9 @@ def _job_searches(*queries):
     return MessageDecision(tasks=[TaskDecision(intent="job_search", search_query=q) for q in queries])
 
 
+BLOCKED_429 = "response status code 429 (blocked: use a proxy)"  # JobSpy's check_status message
+
+
 def scrape_frame(board, rows=1, error=None, warnings=()):
     df = pd.DataFrame([{"site": board, "job_url": f"https://{board}.test/{i}", "title": "Backend Engineer",
                         "description": "Build services."} for i in range(rows)])
